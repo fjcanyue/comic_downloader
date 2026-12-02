@@ -25,9 +25,9 @@ from downloader.download.job_browser import (
     TASK_VOLUME_PAGE_SIZE,
     TaskQuery,
     matching_jobs,
-    matching_volumes,
     parse_task_query,
     unique_job_prefixes,
+    volume_page,
 )
 from downloader.download.job_store import JobStore
 from downloader.download.jobs import DownloadJob, JobVolume, run_download_job
@@ -508,7 +508,7 @@ class Shell(cmd.Cmd):
             raise ValueError(f'页码必须是 1～{pages} 的整数，或 next / prev。') from None
 
     def do_tasks(self, arg):
-        """tasks [状态] [页码] 或 tasks <任务ID> [状态] [页码]；tasks [状态] [页码] find <关键词> 查找漫画名、源代码或 ID；tasks next/prev 保留条件翻页。状态：all/unfinished/failed/completed/pending，列表另支持 running/interrupted。tasks 返回全部任务首页；查找不改变 retry all 的范围。"""
+        """tasks [状态] [页码] 或 tasks <任务ID> [状态] [页码] [find <关键词>] 按卷名、话名查看章节；tasks [状态] [页码] find <关键词> 查找漫画名、源代码或 ID；tasks next/prev 保留条件翻页。状态：all/unfinished/failed/completed/pending，列表另支持 running/interrupted。tasks 返回全部任务首页；查找不改变 retry all 的范围。"""
         self.last_command_ok = False
         try:
             query = parse_task_query(arg.split(), self.task_query)
@@ -541,21 +541,18 @@ class Shell(cmd.Cmd):
     def _show_task_detail(self, query: TaskQuery) -> TaskQuery:
         job = self.job_store.load(query.job_id or '')
         query = replace(query, job_id=job.id)
-        indices = matching_volumes(job, query.status)
-        self._read_page(str(query.page), len(indices), TASK_VOLUME_PAGE_SIZE)
-        start = (query.page - 1) * TASK_VOLUME_PAGE_SIZE
-        self.presenter.task_position(query, len(indices), len(job.volumes), TASK_VOLUME_PAGE_SIZE)
-        self.presenter.download_job(
-            job, volume_indices=indices[start : start + TASK_VOLUME_PAGE_SIZE]
-        )
+        indices, count = volume_page(job, query.status, query.keyword, query.page)
+        self._read_page(str(query.page), count, TASK_VOLUME_PAGE_SIZE)
+        self.presenter.task_position(query, count, len(job.volumes), TASK_VOLUME_PAGE_SIZE)
+        self.presenter.download_job(job, volume_indices=indices, keyword=query.keyword)
         self.presenter.task_navigation(
-            query, len(indices), TASK_VOLUME_PAGE_SIZE, interactive=self.paginate_output
+            query, count, TASK_VOLUME_PAGE_SIZE, interactive=self.paginate_output
         )
         self.last_command_ok = True
         return query
 
     def do_archive(self, arg):
-        """archive [list [页码]] [find <关键词>] 查找归档；archive next/prev 保留条件翻页；archive show <任务ID> [页码] 查看详情；archive restore <任务ID> 恢复；archive <任务ID> 归档已完成计划。archive batch [find <关键词>] 预览当前路径下已完成计划；archive batch restore [find <关键词>] 预览批量恢复归档；archive batch list [页码] 查看批次历史；archive batch show <批次ID> [页码] 查看固定候选或结果；archive batch apply <批次ID> 确认执行，archive batch cancel <批次ID> 取消未执行批次。批量条件独立于 tasks/archive 浏览筛选，不改变漫画文件。"""
+        """archive [list [页码]] [find <关键词>] 查找归档；archive next/prev 保留条件翻页；archive show <任务ID> [页码] [find <关键词>] 按卷名、话名查看章节；archive restore <任务ID> 恢复；archive <任务ID> 归档已完成计划。archive batch [find <关键词>] 预览当前路径下已完成计划；archive batch restore [find <关键词>] 预览批量恢复归档；archive batch list [页码] 查看批次历史；archive batch show <批次ID> [页码] 查看固定候选或结果；archive batch apply <批次ID> 确认执行，archive batch cancel <批次ID> 取消未执行批次。批量条件独立于 tasks/archive 浏览筛选，不改变漫画文件。"""
         self.last_command_ok = False
         try:
             query = parse_archive_query(
@@ -612,12 +609,12 @@ class Shell(cmd.Cmd):
         if query.job_id:
             job = store.load(query.job_id)
             query = replace(query, job_id=job.id)
-            count = len(job.volumes)
             size = TASK_VOLUME_PAGE_SIZE
+            indices, count = volume_page(job, 'all', query.keyword, query.page)
             self._read_page(str(query.page), count, size)
-            start = (query.page - 1) * size
+            self.presenter.archive_position(query, count, len(job.volumes), size)
             self.presenter.download_job(
-                job, volume_indices=list(range(start, min(start + size, count))), archived=True
+                job, volume_indices=indices, keyword=query.keyword, archived=True
             )
             errors = []
         else:

@@ -24,6 +24,7 @@ TASK_FILTER_LABELS = {
 TASK_USAGE = (
     'tasks [状态] [页码]；tasks <任务ID> [状态] [页码]；'
     'tasks [状态] [页码] find <关键词> 按漫画名、源代码或 ID 查找计划；'
+    'tasks <任务ID> [状态] [页码] find <关键词> 按卷名、话名查找章节；'
     'tasks next / prev 连续翻页。状态：all / unfinished / failed / completed / pending；'
     '任务列表另支持 running / interrupted。'
 )
@@ -68,8 +69,8 @@ def parse_task_query(args: list[str], current: TaskQuery | None = None) -> TaskQ
         marker = tokens.index('find')
         keyword = ' '.join(args[marker + 1 :]).strip()
         tokens = tokens[:marker]
-        if not keyword or (tokens and tokens[0] not in LIST_FILTERS):
-            raise ValueError('查找格式：tasks [状态] [页码] find <关键词>。')
+        if not keyword or (tokens and tokens[0] in {'next', 'prev'}):
+            raise ValueError(TASK_USAGE)
     if not tokens:
         return TaskQuery(keyword=keyword)
     if tokens[0] in {'next', 'prev'}:
@@ -110,8 +111,32 @@ def _matches_keyword(job: JobSummary, terms: list[str]) -> bool:
     return all(term in text for term in terms)
 
 
-def matching_volumes(job: DownloadJob, status: str) -> list[int]:
-    return [index for index, volume in enumerate(job.volumes) if _matches_volume(volume, status)]
+def chapter_search_patterns(keyword: str) -> list[re.Pattern[str]]:
+    return [re.compile(re.escape(word), re.IGNORECASE) for word in dict.fromkeys(keyword.split())]
+
+
+def volume_page(job: DownloadJob, status: str, keyword: str, page: int) -> tuple[list[int], int]:
+    """Count all matches, retaining original chapter indices only for the requested page."""
+    start = (page - 1) * TASK_VOLUME_PAGE_SIZE
+    end = start + TASK_VOLUME_PAGE_SIZE
+    patterns = chapter_search_patterns(keyword)
+    if status == 'all' and not patterns:
+        total = len(job.volumes)
+        return list(range(start, min(end, total))), total
+
+    indices = []
+    count = 0
+    for index, volume in enumerate(job.volumes):
+        if not _matches_volume(volume, status):
+            continue
+        if patterns and not all(
+            pattern.search(volume.book_name) or pattern.search(volume.name) for pattern in patterns
+        ):
+            continue
+        if start <= count < end:
+            indices.append(index)
+        count += 1
+    return indices, count
 
 
 def _matches_volume(volume: JobVolume, status: str) -> bool:

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -19,6 +20,22 @@ if os.name == 'nt':
     import msvcrt
 else:
     import fcntl
+
+JOB_ID_LENGTH = 32
+WINDOWS_FILE_BUSY_ERRORS = {5, 32, 33}  # Access denied, sharing violation, lock violation.
+
+
+def replace_record(temporary: Path, target: Path) -> None:
+    """Publish the flushed file once a short-lived Windows file handle is released."""
+    for delay in (0.02, 0.06, 0.15):
+        try:
+            os.replace(temporary, target)
+            return
+        except PermissionError as exc:  # noqa: PERF203 - retry only a failed filesystem operation
+            if getattr(exc, 'winerror', None) not in WINDOWS_FILE_BUSY_ERRORS:
+                raise
+            time.sleep(delay)
+    os.replace(temporary, target)
 
 
 class JobStore:
@@ -85,7 +102,7 @@ class JobStore:
                 json.dump(data, stream, ensure_ascii=False, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp_path, self.directory / f'{job.id}.json')
+            replace_record(tmp_path, self.directory / f'{job.id}.json')
             self._summaries.pop(self.directory / f'{job.id}.json', None)
         finally:
             if tmp_path is not None:
@@ -95,14 +112,21 @@ class JobStore:
         """Accept a full ID or an unambiguous prefix, never a filesystem path."""
         if not re.fullmatch(r'[0-9a-f]{4,32}', job_id):
             raise ValueError('任务 ID 应为至少 4 位的十六进制前缀；输入 tasks 查看。')
-        matches = list(self.directory.glob(f'{job_id}*.json'))
-        if not matches:
-            if self.directory != self.lock_directory:
-                raise ValueError('没有找到归档计划，请检查保存路径，或输入 archive 查看记录。')
-            raise ValueError('没有找到任务，请检查保存路径，或输入 tasks 查看记录。')
-        if len(matches) != 1:
-            raise ValueError('任务 ID 前缀匹配多个任务，请输入更长的 ID。')
-        return self._read(matches[0])
+        if len(job_id) == JOB_ID_LENGTH:
+            path = self.directory / f'{job_id}.json'
+        else:
+            matches = list(self.directory.glob(f'{job_id}*.json'))
+            if len(matches) > 1:
+                raise ValueError('任务 ID 前缀匹配多个任务，请输入更长的 ID。')
+            path = matches[0] if matches else None
+        try:
+            if path is not None:
+                return self._read(path)
+        except FileNotFoundError:
+            pass  # The record may have moved since the prefix lookup.
+        if self.directory != self.lock_directory:
+            raise ValueError('没有找到归档计划，请检查保存路径，或输入 archive 查看记录。')
+        raise ValueError('没有找到任务，请检查保存路径，或输入 tasks 查看记录。')
 
     def list_jobs(self) -> tuple[list[DownloadJob], list[str]]:
         jobs, errors = [], []

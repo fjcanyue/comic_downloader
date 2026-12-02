@@ -190,13 +190,13 @@ q             退出
 | `status` | 查看路径、当前漫画、搜索结果数和覆盖模式 | `status` |
 | `tasks [状态] [页码]` | 按状态浏览下载计划，每页 20 项 | `tasks unfinished` |
 | `tasks [状态] [页码] find <关键词>` | 按漫画名、源代码或 ID 查找计划 | `tasks failed find 猎人 morui` |
-| `tasks <任务ID> [状态] [页码]` | 查看某个计划的章节与错误，每页 30 话 | `tasks a1b2c3d4 failed` |
+| `tasks <任务ID> [状态] [页码] [find <关键词>]` | 按状态、卷名或话名查看章节，每页 30 话 | `tasks a1b2c3d4 failed find 正篇` |
 | `tasks next` / `tasks prev` | 在当前任务列表或章节筛选中连续翻页 | `tasks next` |
 | `archive <任务ID>` | 归档一个已完成计划，保留漫画文件 | `archive a1b2c3d4` |
 | `archive [list [页码]]` | 查看已归档计划，每页 20 项 | `archive list 2` |
 | `archive [list [页码]] find <关键词>` | 按漫画名、源代码或 ID 查找归档 | `archive find 猎人 morui` |
 | `archive next` / `archive prev` | 保留归档查找条件或当前详情，连续翻页 | `archive next` |
-| `archive show <任务ID> [页码]` | 查看归档详情，每页 30 话 | `archive show a1b2c3d4 2` |
+| `archive show <任务ID> [页码] [find <关键词>]` | 在归档中查看或查找章节，每页 30 话 | `archive show a1b2c3d4 find 番外` |
 | `archive restore <任务ID>` | 将归档计划恢复到任务列表 | `archive restore a1b2c3d4` |
 | `archive batch [find <关键词>]` | 预览批量归档候选，不移动任务 | `archive batch find 猎人` |
 | `archive batch restore [find <关键词>]` | 预览批量恢复候选 | `archive batch restore find 猎人` |
@@ -356,6 +356,16 @@ tasks                             清除条件，返回全部任务首页
 任务概览显示当前路径中全部有效、未归档计划的状态数量，统计不随查找条件改变；无法读取的记录单独计数。
 列表实时刷新，其他进程的更新可能改变排序和页内内容，任务 ID 保持不变。
 
+### 在一个计划中查找章节
+
+例如，要找出“正篇”卷中标题含“故乡”的失败章节，输入 `tasks a1b2c3d4 failed find 正篇 故乡`。
+各关键词可以分别出现在卷名和话名里，忽略大小写，方括号等标点按字面匹配。结果保留计划内的原序号，
+标出命中文字，并显示匹配数、总话数和页码。
+
+交互模式用 `tasks next` 和 `tasks prev` 沿用当前条件。直接子命令可用
+`tasks a1b2c3d4 failed 2 find 正篇 故乡` 查看第二页。省略 `find` 即可清除关键词。
+已归档的计划也可用 `archive show a1b2c3d4 find 正篇 故乡` 查找，用 `archive next` 继续翻页。
+
 ## 归档与恢复
 
 历史计划较多时，可将**已完成计划**移出主任务列表。归档只移动计划记录，保留原始 ID、时间、章节结果
@@ -408,6 +418,8 @@ archive batch list                 查看已保存的批次历史
 - 已结束批次重复 `apply` 只显示历史结果，不重放；需要重试时重新预览。
 - 批次历史保存在 `.comic_downloader/jobs/archive_batches/`，退出或重启后仍可查看；`archive batch list`
   区分归档与恢复方向。
+- 在 Windows 上，更新任务或批次记录遇到文件占用时会短暂重试。若仍无法写入，程序会报告错误，
+  已成功保存的记录可供下次继续使用。
 - 批次的 `find` 条件独立于 `tasks`、`archive` 当前的浏览筛选，执行后保留这些浏览状态。
 
 ## 直接子命令
@@ -421,11 +433,11 @@ comic_downloader download <URL>
 comic_downloader download_vols <URL> <章节序号> [起始] [截止]
 comic_downloader tasks [状态] [页码]
 comic_downloader tasks [状态] [页码] find <关键词>
-comic_downloader tasks <任务ID> [状态] [页码]
+comic_downloader tasks <任务ID> [状态] [页码] [find <关键词>]
 comic_downloader archive [list [页码]]
 comic_downloader archive [list [页码]] find <关键词>
 comic_downloader archive <任务ID>
-comic_downloader archive show <任务ID> [页码]
+comic_downloader archive show <任务ID> [页码] [find <关键词>]
 comic_downloader archive restore <任务ID>
 comic_downloader archive batch [find <关键词>]
 comic_downloader archive batch restore [find <关键词>]

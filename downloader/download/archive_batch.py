@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from downloader.download.job_browser import JobSummary, matching_jobs
-from downloader.download.job_store import JobStore, job_fingerprint
+from downloader.download.job_store import JobStore, job_fingerprint, replace_record
 from downloader.download.jobs import timestamp
 
 ENTRY_STATES = {'pending', 'applying', 'archived', 'restored', 'skipped', 'failed'}
@@ -223,7 +223,7 @@ class ArchiveBatchStore:
                 json.dump(data, stream, ensure_ascii=False, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            replace_record(temporary, path)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

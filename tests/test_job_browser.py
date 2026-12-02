@@ -10,9 +10,9 @@ from downloader.download.job_browser import (
     JobSummary,
     TaskQuery,
     matching_jobs,
-    matching_volumes,
     parse_task_query,
     unique_job_prefixes,
+    volume_page,
 )
 from downloader.download.job_store import JobStore
 from downloader.download.jobs import DownloadJob, JobVolume
@@ -77,10 +77,10 @@ def test_summary_and_filters_count_skipped_and_partial_results_correctly():
     summary = JobSummary.from_job(job)
     assert summary.total == 5
     assert summary.remaining == 3
-    assert matching_volumes(job, 'completed') == [0, 1]
-    assert matching_volumes(job, 'failed') == [2, 3]
-    assert matching_volumes(job, 'unfinished') == [2, 3, 4]
-    assert matching_volumes(job, 'pending') == [4]
+    assert volume_page(job, 'completed', '', 1) == ([0, 1], 2)
+    assert volume_page(job, 'failed', '正篇 第', 1) == ([2, 3], 2)
+    assert volume_page(job, 'unfinished', '', 1) == ([2, 3, 4], 3)
+    assert volume_page(job, 'pending', '', 1) == ([4], 1)
     assert matching_jobs([summary], 'completed') == []
     assert matching_jobs([summary], 'unfinished') == [summary]
     assert matching_jobs([summary], 'failed') == [summary]
@@ -208,6 +208,7 @@ def test_empty_summary_read_does_not_create_directory(tmp_path):
         (['find', '猎人', 'MoRui'], TaskQuery(keyword='猎人 MoRui')),
         (['failed', '2', 'find', '猎人'], TaskQuery(status='failed', page=2, keyword='猎人')),
         (['FIND', 'all', '2', 'find'], TaskQuery(keyword='all 2 find')),
+        (['ABCD', 'failed', '2', 'find', '正篇'], TaskQuery('abcd', 'failed', 2, '正篇')),
     ],
 )
 def test_task_find_syntax_and_navigation(args, expected):
@@ -220,7 +221,7 @@ def test_task_find_syntax_and_navigation(args, expected):
     [
         ['find'],
         ['failed', 'find'],
-        ['abcd', 'find', 'name'],
+        ['abcd', 'running', 'find', 'name'],
         ['next', 'find', 'name'],
         ['failed', '0', 'find', 'name'],
     ],

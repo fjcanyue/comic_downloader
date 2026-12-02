@@ -1070,6 +1070,35 @@ def test_task_browser_refreshes_changed_records_and_handles_no_matches(shell):
     assert '没有符合当前筛选的章节' in shell.console.file.getvalue()
 
 
+@pytest.mark.parametrize('archived', [False, True])
+def test_chapter_find_keeps_original_indices_and_query_across_pages(shell, archived):
+    job = make_browsable_jobs(shell, 1)[0]
+    for index, volume in enumerate(job.volumes):
+        volume.book_name = '[Side]' if index % 2 else '正篇'
+        if archived:
+            volume.result = VolumeDownloadResult(volume.name, volume.url, 'downloaded')
+    job.state = 'completed' if archived else 'failed'
+    shell.job_store.save(job)
+    if archived:
+        shell.job_store.archive(job.id)
+    command = f'archive show {job.id}' if archived else f'tasks {job.id} failed'
+    navigate = 'archive' if archived else 'tasks'
+    shell.onecmd(f'{command} find [SIDE] 话')
+    output = shell.console.file
+    assert shell.last_command_ok and '匹配 32 / 65 项' in output.getvalue()
+    assert '第002话' in output.getvalue() and '第001话' not in output.getvalue()
+    output.seek(0)
+    output.truncate()
+    shell.onecmd(f'{navigate} next')
+    text = output.getvalue()
+    assert shell.last_command_ok and '第 2/2 页' in text
+    assert '第062话' in text and '第064话' in text and '第060话' not in text
+    shell.onecmd(f'{navigate} next')
+    assert not shell.last_command_ok
+    shell.onecmd(f'{navigate} prev')
+    assert shell.last_command_ok
+
+
 def test_task_detail_navigation_keeps_resolved_id_if_prefix_becomes_ambiguous(shell):
     job = make_browsable_jobs(shell, 1)[0]
     job.id = 'abcd' + '0' * 28

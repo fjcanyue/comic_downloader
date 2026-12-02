@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 ARCHIVE_USAGE = (
     'archive [list [页码]] [find <关键词>] 按漫画名、源代码或 ID 查找归档；'
-    'archive <任务ID> 归档已完成计划；archive show <任务ID> [页码] 查看归档；'
+    'archive <任务ID> 归档已完成计划；archive show <任务ID> [页码] [find <关键词>] 查看章节；'
     'archive restore <任务ID> 恢复；archive next / prev 保留条件翻页；'
     'archive batch [find <关键词>] 预览批量归档；'
     'archive batch restore [find <关键词>] 预览批量恢复；'
@@ -34,8 +34,8 @@ def parse_archive_query(args: list[str], current: ArchiveQuery | None = None) ->
         marker = tokens.index('find')
         keyword = ' '.join(args[marker + 1 :]).strip()
         tokens = tokens[:marker]
-        if not keyword or (tokens and tokens[0] != 'list'):
-            raise ValueError('查找格式：archive [list [页码]] find <关键词>。')
+        if not keyword or (tokens and tokens[0] not in {'list', 'show'}):
+            raise ValueError(ARCHIVE_USAGE)
     if not tokens:
         return ArchiveQuery(keyword=keyword)
     action = tokens.pop(0)

@@ -69,6 +69,7 @@ def test_plain_option_disables_fullscreen_browsing_without_changing_shell_constr
         ['tasks', '1234'],
         ['tasks', 'find', '猎人', 'MoRui'],
         ['tasks', 'failed', '2', 'find', '猎人'],
+        ['tasks', 'abcd', 'find', '猎人'],
     ],
 )
 def test_task_filter_and_page_arguments_pass_prevalidation(args):
@@ -85,7 +86,7 @@ def test_task_filter_and_page_arguments_pass_prevalidation(args):
         ['tasks', 'abcd', 'running'],
         ['tasks', 'all', '2', 'extra'],
         ['tasks', 'find'],
-        ['tasks', 'abcd', 'find', '猎人'],
+        ['tasks', 'abcd', 'find'],
     ],
 )
 def test_invalid_task_filters_fail_before_shell_creation(monkeypatch, args, capsys):

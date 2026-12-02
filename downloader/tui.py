@@ -19,6 +19,7 @@ from downloader.download.job_browser import (
     TASK_PAGE_SIZE,
     JobSummary,
     TaskQuery,
+    chapter_search_patterns,
 )
 from downloader.download.jobs import DownloadJob
 from downloader.models import Comic, DownloadSummary, SearchOutcome, VolumeDownloadResult
@@ -605,6 +606,7 @@ class TerminalPresenter:
         if actions:
             self.info('  ·  '.join(actions))
         if query.job_id:
+            self.info('在详情命令末尾加 find <关键词> 查找卷名或话名。')
             self.info(f'tasks {query.job_id} failed 只看失败章节；tasks 返回全部任务。')
         else:
             self.info('tasks unfinished 只看未完成；tasks failed 只看有失败；tasks 返回全部任务。')
@@ -673,20 +675,21 @@ class TerminalPresenter:
         self, query: ArchiveQuery, count: int, total: int, size: int, *, unreadable: int = 0
     ) -> None:
         pages = max(1, (count + size - 1) // size)
-        state = Text('归档查找', style=f'bold {ACCENT}')
-        state.append(f'\n条件  {query.keyword or "全部归档"}')
+        label = '归档章节' if query.job_id else '归档查找'
+        default = '全部章节' if query.job_id else '全部归档'
+        state = Text(label, style=f'bold {ACCENT}')
+        state.append(f'\n条件  {query.keyword or default}')
         state.append(f'\n匹配 {count} / {total} 项  ·  第 {query.page}/{pages} 页', style=MUTED)
         if unreadable:
             state.append(f'\n无法读取 {unreadable} 条记录（未计入统计）', style=WARN)
-        state.append('\n当前保存路径 · 仅含归档计划', style=MUTED)
+        if not query.job_id:
+            state.append('\n当前保存路径 · 仅含归档计划', style=MUTED)
         self.print(Panel(state, border_style=MUTED, padding=(0, 1)))
 
     def archive_navigation(
         self, query: ArchiveQuery, count: int, size: int, *, interactive: bool = True
     ) -> None:
         pages = max(1, (count + size - 1) // size)
-        if query.job_id:
-            self.info(f'归档章节 · 共 {count} 项 · 第 {query.page}/{pages} 页')
         command = f'archive show {query.job_id}' if query.job_id else 'archive list'
         suffix = f' find {query.keyword}' if query.keyword else ''
         actions = []
@@ -698,7 +701,9 @@ class TerminalPresenter:
             actions.append(f'{following} 下一页')
         if actions:
             self.info('  ·  '.join(actions))
-        if not query.job_id:
+        if query.job_id:
+            self.info('在详情命令末尾加 find <关键词> 查找卷名或话名。')
+        else:
             self.info('archive find <关键词> 查找漫画名、源代码或 ID；archive 返回全部归档首页。')
             self.info('查找只影响浏览；批量归档需另用 archive batch 预览并确认。')
 
@@ -827,7 +832,12 @@ class TerminalPresenter:
         self.info('archive batch show <批次ID> 查看候选、状态与逐项结果；不会重新扫描候选。')
 
     def download_job(
-        self, job: DownloadJob, *, volume_indices: list[int] | None = None, archived: bool = False
+        self,
+        job: DownloadJob,
+        *,
+        volume_indices: list[int] | None = None,
+        archived: bool = False,
+        keyword: str = '',
     ) -> None:
         remaining = sum(not volume.complete for volume in job.volumes)
         self.print(
@@ -845,6 +855,7 @@ class TerminalPresenter:
         if job.error:
             self.warn(job.error)
         indices = range(len(job.volumes)) if volume_indices is None else volume_indices
+        patterns = chapter_search_patterns(keyword)
         table = Table(header_style=f'bold {ACCENT}', border_style=MUTED, box=box.SIMPLE_HEAD)
         table.add_column('序号', justify='right', style=ACCENT)
         compact = self.console.width < COMPACT_TASK_WIDTH
@@ -852,6 +863,10 @@ class TerminalPresenter:
             table.add_column(title, overflow='fold')
         for index in indices:
             volume = job.volumes[index]
+            group, name = Text(volume.book_name), Text(volume.name)
+            for pattern in patterns:
+                group.highlight_regex(pattern, style=f'bold underline {ACCENT}')
+                name.highlight_regex(pattern, style=f'bold underline {ACCENT}')
             result = volume.result
             status = '待下载' if result is None else VOLUME_STATE_LABELS[result.status]
             note = '' if result is None else (result.message or '')
@@ -860,23 +875,22 @@ class TerminalPresenter:
             if compact:
                 table.add_row(
                     Text(str(index + 1)),
-                    Text(f'{volume.book_name}\n{volume.name}'),
+                    Text.assemble(group, '\n', name),
                     Text(f'{status}\n{note}' if note else status),
                 )
             else:
                 table.add_row(
                     Text(str(index + 1)),
-                    Text(volume.book_name),
-                    Text(volume.name),
+                    group,
+                    name,
                     status,
                     Text(note),
                 )
         if indices:
             self.print(table)
         else:
-            self.info(
-                f'没有符合当前筛选的章节。tasks {job.id} all 查看全部章节，或 tasks 返回任务列表。'
-            )
+            command = f'archive show {job.id}' if archived else f'tasks {job.id} all'
+            self.info(f'没有符合当前筛选的章节。输入 {command} 查看全部章节。')
         if archived:
             self.info(f'archive restore {job.id} 恢复到任务列表；archive 返回归档列表。')
         elif remaining:

@@ -27,11 +27,11 @@ USAGE = """用法:
   comic_downloader [下载路径] download_vols <漫画URL> <章节序号> [起始序号] [截止序号]
   comic_downloader [下载路径] tasks [状态] [页码]
   comic_downloader [下载路径] tasks [状态] [页码] find <关键词>
-  comic_downloader [下载路径] tasks <任务ID> [状态] [页码]
+comic_downloader [下载路径] tasks <任务ID> [状态] [页码] [find <关键词>]
   comic_downloader [下载路径] archive [list [页码]]
   comic_downloader [下载路径] archive [list [页码]] find <关键词>
   comic_downloader [下载路径] archive <任务ID>
-  comic_downloader [下载路径] archive show <任务ID> [页码]
+comic_downloader [下载路径] archive show <任务ID> [页码] [find <关键词>]
   comic_downloader [下载路径] archive restore <任务ID>
   comic_downloader [下载路径] archive batch [find <关键词>]
   comic_downloader [下载路径] archive batch restore [find <关键词>]
@@ -60,6 +60,7 @@ download_vols 的一个范围参数表示截止序号，两个表示起始和截
 tasks 状态：all / unfinished / failed / completed / pending；任务列表另支持 running / interrupted。
 tasks 默认第一页；next / prev 仅用于交互会话，直接子命令使用明确页码。
 tasks find 按漫画名、源代码或 ID 查找；find 后所有词均为关键词，忽略大小写且全部匹配。
+tasks <任务ID> 和 archive show <任务ID> 的 find 按卷名与话名查找，保留章节原序号。
 archive 仅归档已完成计划，可恢复，不改变漫画文件；find 按漫画名、源代码或 ID 查找归档。
 archive next / prev 仅用于交互会话并保留查找条件；直接子命令使用明确页码。
 archive batch 仅预览已完成任务；按固定批次 ID 执行 apply 或 cancel，show 可跨进程查看候选及结果。

@@ -194,6 +194,7 @@ def test_archive_prefix_ambiguity_and_corrupt_record_are_isolated(completed_plan
         (['find', '漫画', 'MoRui'], ArchiveQuery(keyword='漫画 MoRui')),
         (['list', '2', 'find', '漫画'], ArchiveQuery(page=2, keyword='漫画')),
         (['LIST', 'FIND', 'all', 'next', 'find'], ArchiveQuery(keyword='all next find')),
+        (['show', 'abcd', '2', 'find', '正篇'], ArchiveQuery('show', 'abcd', 2, '正篇')),
     ],
 )
 def test_archive_syntax_shared_by_interactive_and_direct_commands(args, expected):
@@ -221,7 +222,7 @@ def test_archive_syntax_shared_by_interactive_and_direct_commands(args, expected
         ['list', '0', 'find', '漫画'],
         ['list', '2', 'extra', 'find', '漫画'],
         ['abcd', 'find', '漫画'],
-        ['show', 'abcd', 'find', '漫画'],
+        ['show', 'abcd', 'find'],
         ['restore', 'abcd', 'find', '漫画'],
         ['next'],
         ['prev'],
@@ -261,6 +262,8 @@ def test_direct_cli_archive_list_show_restore_round_trip(completed_plan):
         (['find', job.id[:12]], '匹配 1 / 1 项'),
         (['find', '不匹配'], '没有符合查找条件的归档'),
         (['show', job.id[:12]], '归档计划详情'),
+        (['show', job.id[:12], 'find', '正篇', '第一'], '匹配 1 / 1 项'),
+        (['show', job.id[:12], 'find', '无匹配'], '匹配 0 / 1 项'),
         (['restore', job.id[:12]], '已恢复到任务列表'),
     ]
     for args, expected in commands:

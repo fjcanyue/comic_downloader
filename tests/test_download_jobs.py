@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -147,6 +148,37 @@ run_download_job(JobStore(sys.argv[1]), sys.argv[2], CrashSource())
     resumed = JobSource(tmp_path)
     assert run_download_job(store, job.id, resumed).state == 'completed'
     assert resumed.calls == [('正篇', job.volumes[1].url), ('番外', job.volumes[2].url)]
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_windows_busy_record_retries_same_checkpoint(job_store, monkeypatch, recover):
+    store, job = job_store
+    path = store.directory / f'{job.id}.json'
+    original = path.read_bytes()
+    replace = os.replace
+    attempts = []
+
+    def busy(source, target):
+        attempts.append(source)
+        if recover and len(attempts) == 2:
+            return replace(source, target)
+        error = PermissionError('file in use')
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr(os, 'replace', busy)
+    job.state = 'running'
+    if recover:
+        store.save(job)
+        assert store.load(job.id).state == 'running'
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError):
+            store.save(job)
+        assert path.read_bytes() == original
+        assert len(attempts) == 4
+    assert len(set(attempts)) == 1
+    assert not list(store.directory.glob('*.tmp'))
 
 
 def test_atomic_save_failure_preserves_previous_record(job_store, monkeypatch):
