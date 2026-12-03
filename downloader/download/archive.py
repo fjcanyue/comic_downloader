@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from loguru import logger
@@ -18,6 +19,15 @@ from downloader.models import (
 )
 
 
+def archive_candidates(directory: Path, name: str) -> Iterator[Path]:
+    """Current filename followed by the two supported legacy zero-padded names."""
+    base = filter_dir_name(name)
+    yield directory / (base + '.zip')
+    if re.match(r'^\d', base):
+        for zeros in (1, 2):
+            yield directory / ('0' * zeros + base + '.zip')
+
+
 class ArchiveMixin:
     overwrite: bool
 
@@ -25,24 +35,9 @@ class ArchiveMixin:
         if self.overwrite:
             return None
 
-        target_zip_name = filter_dir_name(vol_name) + '.zip'
-        target_zip_path = os.path.join(path, target_zip_name)
-        if self._can_reuse_archive(target_zip_path):
-            return target_zip_path
-
-        base_name = filter_dir_name(vol_name)
-        match = re.match(r'^(\d+)(.*)$', base_name)
-        if not match:
-            return None
-
-        num_part = match.group(1)
-        rest_part = match.group(2)
-        for i in range(1, 3):
-            padded_num = num_part.zfill(len(num_part) + i)
-            padded_path = os.path.join(path, padded_num + rest_part + '.zip')
-            if self._can_reuse_archive(padded_path):
-                logger.info('文件已存在(补零匹配)，跳过: {}', padded_path)
-                return padded_path
+        for candidate in archive_candidates(Path(path), vol_name):
+            if self._can_reuse_archive(str(candidate)):
+                return str(candidate)
         return None
 
     def _can_reuse_archive(self, archive_path: str) -> bool:

@@ -1200,7 +1200,7 @@ class Shell(cmd.Cmd):
             )
         return stats
 
-    def do_s(self, arg):
+    def do_s(self, arg, *, show_results=True):
         """搜索动漫，输入s <搜索关键字>，例如：s 猎人"""
         self.last_command_ok = False
         arg = arg.strip()
@@ -1271,6 +1271,8 @@ class Shell(cmd.Cmd):
             self.presenter.error(f'{message}，请检查源状态或使用 --debug 查看原因后重试。')
             if not self.context.searched_results:
                 return
+        if not show_results:
+            return
         source_stats = self._build_source_stats(
             outcomes, {task.source_name: task for task in tasks}
         )
@@ -1548,7 +1550,7 @@ class Shell(cmd.Cmd):
             state.report.append('未取得下载汇总，请退出浏览查看终端提示或检查任务记录。')
         state.report_row = 0
 
-    def do_i(self, arg):
+    def do_i(self, arg, *, show_details=True):
         """i <搜索结果序号/URL>：查看动漫详情和分组，例如 i 1。"""
         self.last_command_ok = False
         self.context.comic = None
@@ -1574,7 +1576,8 @@ class Shell(cmd.Cmd):
             self.presenter.error('未能获取动漫详情，请检查输入的地址或稍后重试。')
             return
 
-        self._print_comic_info(self.context.comic)
+        if show_details:
+            self._print_comic_info(self.context.comic)
         self.last_command_ok = True
 
     def _resolve_info_url(self, arg: str) -> str | None:

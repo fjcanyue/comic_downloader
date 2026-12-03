@@ -8,6 +8,7 @@ from loguru import logger
 # Disable Selenium Manager stats to Plausible
 os.environ['SE_AVOID_STATS'] = 'true'
 
+from downloader import agent_cli
 from downloader.download.job_archive import parse_archive_query
 from downloader.download.job_browser import parse_task_query
 from downloader.runtime_config import RuntimeConfig
@@ -21,6 +22,7 @@ USAGE_ERROR_EXIT_CODE = 2
 
 USAGE = """用法:
   comic_downloader [下载路径]
+  comic_downloader agent --help     AI 工具的非交互式 JSON 接口
   comic_downloader [下载路径] search <关键词>
   comic_downloader [下载路径] info <漫画URL>
   comic_downloader [下载路径] download <漫画URL>
@@ -86,7 +88,12 @@ class CommandUsageError(ValueError):
 
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] == ['agent']:
+        return agent_cli.main(args[1:])
+    return _terminal_main(args)
 
+
+def _terminal_main(args: list[str]) -> int:
     if '-h' in args or '--help' in args:
         print(USAGE)
         return 0
