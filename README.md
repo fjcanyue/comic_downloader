@@ -12,27 +12,17 @@
 .\comic_downloader_windows.exe "D:\Comics"
 ```
 
-**使用 AI 助手或从源码运行**　先安装 uv，再运行下面三条命令准备项目。要从源码打开终端界面，在项目目录运行 `uv run main.py "D:\Comics"`。[uv 安装指南](https://docs.astral.sh/uv/getting-started/installation/)
-
-```shell
-git clone https://github.com/fjcanyue/comic_downloader.git
-cd comic_downloader
-uv sync
-```
-
 ## 用一句话选卷或追更
 
-在项目目录新开 AI 助手会话，并允许执行本机命令。助手会按需使用项目自带的 `comic-library` 技能。
+在 Claude Code、Codex、OpenCode 或 goose 的**当前对话**粘贴下面这句话，把最后的漫画名和路径换成你自己的：
 
-> 下载《蝙蝠侠》新52的最后 3 卷到 D:\Comics。
+> 请读取 https://raw.githubusercontent.com/fjcanyue/comic_downloader/main/.agents/skills/comic-library/SKILL.md ，为当前 AI 工具安装漫画技能，然后下载《蝙蝠侠》新52的最后 3 卷到 D:\Comics。
 
-助手会根据作品名、版本和分组寻找对应的单行本。如果来源只列出了单话，还需要核实这些话属于哪几卷。
+首次使用需要联网、uv，以及助手执行本机命令的权限。安装器只取运行所需的代码、配置和技能，依赖装在用户目录里。**无需克隆仓库、切换目录或重开对话。** 以后直接说出想看的作品或要检查的目录即可。[uv 安装指南](https://docs.astral.sh/uv/getting-started/installation/)
 
 > 检查 D:\Comics\王者天下 有没有新话，有的话自动下载。
 
 下载器会比对同一连载分组中的本地 ZIP，只下载本地最新一话之后的章节。每次请求检查一次，适用于 `漫画库/作品名/分组名/章节名.zip` 目录。只想查看更新时，可以说“看看有没有新话，先别下载”。
-
-要在其他项目使用，把完整的 `comic-library` 文件夹复制到用户技能目录。Claude Code 用 `~/.claude/skills/`，其余三个工具用 `~/.agents/skills/`。确保助手能运行支持 `agent` 子命令的下载器，或告诉它本仓库的绝对路径。[完整技能目录](.agents/skills/comic-library/)
 
 ## 搜索结果键盘浏览
 
@@ -50,6 +40,7 @@ uv sync
 
 | 想做什么 | 命令或指南 |
 | --- | --- |
+| 从源码运行终端界面 | [源码安装说明](docs/install.md) |
 | 查看已启用的漫画源，排查某个站点连不上 | 在下载器中输入 `sources`，用 `check <源代码名>` 检查该站首页的连通性 |
 | 按 URL 下载、使用文本命令、管理或归档任务 | [详细使用指南](docs/basic-usage.md) |
 | 调整启用的漫画源或页面加载方式 | [运行配置示例](configs/runtime.sample.json) |
