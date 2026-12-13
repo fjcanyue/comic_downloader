@@ -1,7 +1,10 @@
 {
   "base_url": "https://manhuafree.com",
   "api_base_url": "https://api-get-v3.mgsearcher.com",
-  "img_base_host": "https://t40-1-4.g-mh.online",
+  "img_hosts": {
+    "2": "https://c-nd2-1.6wm.top",
+    "default": "https://c-nd3-1.6wm.top"
+  },
   "download_interval": 2,
   "search_xpath": "//a[.//h3[@class='cardtitle']]",
   "search_extract": {
