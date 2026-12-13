@@ -1,253 +1,345 @@
 # Code Patterns
 
-Templates and patterns for creating a new comic source.
+Templates and patterns for adding a comic source to the current package structure.
 
-## Config JSON Template (`configs/{name}.json`)
+## Config JSON: Single Chapter List + XPath Images
+
+Use this when the detail page has one flat chapter list and the reader page exposes image URLs in HTML.
 
 ```json
 {
   "base_url": "https://www.example.com",
+  "browser_mode": "requests",
   "download_interval": 2,
   "search_xpath": "//div[contains(@class,'result-item')]",
   "search_extract": {
     "name": ".//h3/a/@title",
+    "author": ".//span[contains(@class,'author')]/text()",
     "url": ".//h3/a/@href"
   },
   "info_name_xpath": "//div[contains(@class,'info-card')]//h1",
-  "info_author_xpath": "//p[span[contains(text(),'作者')]]/a",
-  "info_status_xpath": "//p[span[contains(text(),'状态')]]",
-  "info_genre_xpath": "//h2/a",
+  "info_author_xpath": "//p[span[contains(text(),'Author')]]/a",
+  "info_status_xpath": "//p[span[contains(text(),'Status')]]",
+  "info_genre_xpath": "//a[contains(@class,'genre')]",
   "info_chapters_xpath": "//div[contains(@class,'chapter-wrap')]/a",
   "info_chapter_extract": {
     "name": ".//span",
     "url": "./@href"
   },
-  "imgs_xpath": "//img/@data-original"
+  "imgs_xpath": "//img[contains(@class,'page-img')]",
+  "imgs_attr": "data-original"
 }
 ```
 
-For SeleniumBase/CloakBrowser modes, add:
+If `imgs_xpath` returns URL strings directly, omit `imgs_attr`:
 
 ```json
 {
+  "imgs_xpath": "//img[contains(@class,'page-img')]/@data-original"
+}
+```
+
+## Config JSON: Grouped Chapters + JS Images
+
+Use this when the detail page has multiple chapter groups and the reader page exposes image data through JavaScript.
+
+```json
+{
+  "base_url": "https://www.example.com",
   "browser_mode": "seleniumbase",
-  "seleniumbase_wait_selector": ".page-main",
-  "seleniumbase_wait_seconds": 60.0,
-  "seleniumbase_headless": false,
+  "browser_wait_selector": ".page-main",
+  "browser_wait_seconds": 60.0,
+  "browser_headless": false,
+  "download_interval": 5,
+  "search_xpath": "//li[contains(@class,'item')]",
+  "search_extract": {
+    "name": "./a/@title",
+    "url": "./a/@href"
+  },
+  "info_name_xpath": "//div[contains(@class,'book-title')]/h1",
+  "info_meta_xpath": "//ul[contains(@class,'detail-list')]/li",
+  "info_books_xpath": "//div[contains(@class,'chapter-list')]",
+  "info_book_name_xpath": ".//h4/span",
+  "info_vols_xpath": ".//ul/li",
+  "info_vol_extract": {
+    "name": ".//a/span",
+    "url": ".//a/@href"
+  },
   "imgs_js": "return typeof chapterImages !== 'undefined' ? chapterImages : [];"
 }
 ```
 
-## Source Module Template (`downloader/sources/adapters/{name}.py`)
+For SeleniumBase-specific aliases, prefer the generic `browser_*` keys. Existing code still supports `seleniumbase_wait_selector`, `seleniumbase_wait_seconds`, and `seleniumbase_headless`.
+
+## Adapter Template: Single Chapter List + XPath Images
+
+```python
+from urllib.parse import quote
+
+from downloader.browser.modes import REQUESTS_MODE
+from downloader.comic import ComicSource
+from downloader.sources.templates import (
+    ConfigurableSearchMixin,
+    SingleBookChapterInfoMixin,
+    XPathImageSourceMixin,
+)
+
+
+class ExampleComic(
+    ConfigurableSearchMixin,
+    SingleBookChapterInfoMixin,
+    XPathImageSourceMixin,
+    ComicSource,
+):
+    name = 'Example'
+    base_url = 'https://www.example.com'
+    browser_mode = REQUESTS_MODE
+    download_interval = 2
+    config_file = 'example.json'
+    enable = True
+
+    single_book_name = 'Serial'
+    require_absolute_image_url = False
+
+    def _build_search_url(self, keyword: str) -> str:
+        return f'{self.base_url}/search?q={quote(keyword)}'
+
+    def _append_metadata(self, root, comic):
+        author = self._first_xpath_value(root, self.config['info_author_xpath'])
+        if isinstance(author, str) and author:
+            comic.metadata.append({'k': 'Author', 'v': author})
+
+        status = self._first_xpath_value(root, self.config['info_status_xpath'])
+        if isinstance(status, str) and status:
+            comic.metadata.append({'k': 'Status', 'v': status})
+
+        genres = [
+            node.text.strip()
+            for node in root.xpath(self.config['info_genre_xpath'])
+            if getattr(node, 'text', None) and node.text.strip()
+        ]
+        if genres:
+            comic.metadata.append({'k': 'Genre', 'v': ' | '.join(genres)})
+```
+
+Notes:
+
+- Inherit mixins before `ComicSource`.
+- Override `_build_search_url()` when keyword quoting or URL shape is site-specific.
+- `SingleBookChapterInfoMixin` implements `info()` and chapter parsing from config.
+- `XPathImageSourceMixin` implements `__parse_imgs__()` from `imgs_xpath`.
+
+## Adapter Template: Grouped Chapters + JS Images
 
 ```python
 from urllib.parse import quote
 
 from lxml import etree  # pyright: ignore[reportAttributeAccessIssue]
 
-from downloader.browser.modes import REQUESTS_MODE
-from downloader.comic import Comic, ComicBook, ComicSource, ComicVolume, logger
+from downloader.browser.modes import SELENIUMBASE_MODE
+from downloader.comic import ComicSource, logger
+from downloader.sources.templates import (
+    ConfigurableSearchMixin,
+    GroupedChapterInfoMixin,
+    JsImageSourceMixin,
+)
 
 
-class {SiteName}Comic(ComicSource):
-    name = '{显示名称}'
+class ExampleComic(
+    ConfigurableSearchMixin,
+    GroupedChapterInfoMixin,
+    JsImageSourceMixin,
+    ComicSource,
+):
+    name = 'Example'
     base_url = 'https://www.example.com'
-    browser_mode = REQUESTS_MODE
-    download_interval = 2
-    config_file = '{name}.json'
+    browser_mode = SELENIUMBASE_MODE
+    browser_wait_selector = '.page-main'
+    browser_wait_seconds = 60.0
+    browser_headless = False
+    download_interval = 5
+    download_requires_driver = True
+    config_file = 'example.json'
     enable = True
 
-    def __init__(self, output_dir, http, driver, overwrite=True):
-        super().__init__(output_dir, http, driver, overwrite)
+    search_url_template = '{base_url}/search/?keywords={keyword}'
+    search_root_xpath = '//div[contains(@class,"page-main")]'
+    search_count_xpath = './/h4[@class="result-count"]'
+    reverse_volumes = True
 
-    @staticmethod
-    def _text_content(node):
-        """兼容 lxml.etree._Element 的文本提取"""
-        return ''.join(node.itertext()) if hasattr(node, 'itertext') else (node.text or '')
-
-    def search(self, keyword):
-        logger.info('开始在 {} 搜索: {}', self.name, keyword)
-        search_url = f'{self.base_url}/search?q={quote(keyword)}'
-        arr = []
-        try:
-            root = self.__parse_html__(search_url)
-            if root is None:
-                logger.error("搜索 '{}' 失败", keyword)
-                return arr
-
-            items = self.parse_xpath_list(
-                root, self.config['search_xpath'], self.config['search_extract']
-            )
-            for item in items:
-                comic = Comic()
-                try:
-                    url_part = item.get('url')
-                    if not url_part:
-                        continue
-                    comic.url = (
-                        self.base_url + url_part
-                        if url_part.startswith('/')
-                        else url_part
-                    )
-                    comic.name = item.get('name') or '未知漫画'
-                    comic.author = ''
-                    arr.append(comic)
-                except Exception as e:
-                    logger.error('解析漫画条目时出错: {}', e, exc_info=True)
-                    continue
-        except Exception as e:
-            logger.error("搜索 '{}' 发生错误: {}", keyword, e, exc_info=True)
-        logger.info("{} 搜索完成, 共 {} 条结果.", self.name, len(arr))
-        return arr
-
-    def info(self, url):
-        logger.info('开始获取 {} 详细信息: {}', self.name, url)
-        root = self.__parse_html__(url)
-        if root is None:
-            return None
-
-        comic = self._parse_comic_header(root, url)
-        if comic is None:
-            return None
-        self._append_metadata(root, comic)
-        self._append_books(root, comic, url)
-        return comic
-
-    def _parse_comic_header(self, root, url):
-        comic = Comic()
-        comic.url = url
-        name_nodes = root.xpath(self.config['info_name_xpath'])
-        if not name_nodes:
-            return None
-        name_text = name_nodes[0].text or self._text_content(name_nodes[0])
-        comic.name = name_text.strip()
-        return comic if comic.name else None
+    def _build_search_url(self, keyword: str) -> str:
+        return self.search_url_template.format(base_url=self.base_url, keyword=quote(keyword))
 
     def _append_metadata(self, root, comic):
-        # 作者
-        nodes = root.xpath(self.config['info_author_xpath'])
-        if nodes and nodes[0].text:
-            comic.metadata.append({'k': '作者', 'v': nodes[0].text.strip()})
-        # 状态
-        nodes = root.xpath(self.config['info_status_xpath'])
-        if nodes:
-            text = self._text_content(nodes[0]).strip()
-            for sep in ('状态：', '状态:'):
-                if sep in text:
-                    text = text.split(sep, 1)[1].strip()
-                    break
-            if text:
-                comic.metadata.append({'k': '状态', 'v': text})
-        # 题材
-        nodes = root.xpath(self.config['info_genre_xpath'])
-        if nodes:
-            genres = [n.text.strip() for n in nodes if n.text]
-            if genres:
-                comic.metadata.append({'k': '题材', 'v': ' | '.join(genres)})
+        for meta in root.xpath(self.config['info_meta_xpath']):
+            self._append_metadata_item(comic, meta)
 
-    def _append_books(self, root, comic, url):
-        comic_book = ComicBook()
-        comic_book.name = '连载'
-
-        chapter_nodes = root.xpath(self.config['info_chapters_xpath'])
-        for ch in chapter_nodes:
-            name_nodes = ch.xpath(self.config['info_chapter_extract']['name'])
-            vol_name = ''
-            if name_nodes:
-                vol_name = name_nodes[0].text.strip() if name_nodes[0].text else ''
-                if not vol_name:
-                    vol_name = self._text_content(name_nodes[0]).strip()
-            if not vol_name:
-                vol_name = ch.get('title', '').strip() or '未知章节'
-
-            href = ch.get('href', '')
-            if not href:
-                href_nodes = ch.xpath(self.config['info_chapter_extract']['url'])
-                if href_nodes:
-                    href = href_nodes[0]
-            if not href:
-                continue
-
-            full_url = (
-                self.base_url + href
-                if href.startswith('/')
-                else href if href.startswith('http') else f'{self.base_url}/{href}'
-            )
-            comic_book.vols.append(ComicVolume(vol_name, full_url, comic_book.name))
-
-        comic_book.vols.reverse()
-        if comic_book.vols:
-            comic.books.append(comic_book)
-
-    def __parse_imgs__(self, url):
-        logger.info('开始从 {} 解析图片: {}', self.name, url)
+    def _append_metadata_item(self, comic, meta):
         try:
-            root = self.__parse_html__(url)
-            if root is None:
-                return []
-            img_urls = root.xpath(self.config['imgs_xpath'])
-            return [u for u in img_urls if u and isinstance(u, str) and u.startswith('http')]
-        except Exception as e:
-            logger.error('解析图片失败: {}', e, exc_info=True)
-            return []
+            key_node = meta.find('span')
+            value_node = meta.find('a') or meta.find('em')
+            key = key_node.text.strip().rstrip(':') if key_node is not None and key_node.text else ''
+            value = value_node.text.strip() if value_node is not None and value_node.text else ''
+            if key and value:
+                comic.metadata.append({'k': key, 'v': value})
+        except Exception as error:
+            logger.warning(
+                'Failed to parse metadata node: {}, error: {}',
+                etree.tostring(meta, encoding='unicode'),
+                error,
+                exc_info=True,
+            )
 ```
 
-### If images require JS (SeleniumBase/CloakBrowser)
+If the JS image data is a list of dictionaries, use `JsDictImageSourceMixin` instead of `JsImageSourceMixin` and set `image_dict_url_key` when the URL key is not `url`.
 
-Replace `__parse_imgs__` with:
+## Custom Method Guidelines
+
+Write a custom full `search()`, `info()`, or `__parse_imgs__()` only when mixins cannot express the site.
+
+When custom code is needed:
+
+- Import models from `downloader.comic`: `Comic`, `ComicBook`, `ComicVolume`, `ComicSource`, `logger`.
+- Import shared parsing helpers from `downloader.sources.parsing`: `finalize_comic_info`, `http_url`, `node_text`, `parse_warning`.
+- Use `self.__parse_html__(url)` for HTML parsing so source profile browser settings apply.
+- Use `self.parse_xpath_list(root, xpath, extract_map)` for repeated list extraction.
+- Use `node_text(node)`, `''.join(node.itertext())`, or `node.xpath('string()')` instead of `node.text_content()`.
+- Use `self.absolute_url(url_part)` if the adapter inherits one of the source template mixins; otherwise use `http_url(url_part, base_url)`.
+- In `search()`, set `self.search_error = '<reason>'` when a page cannot be fetched or the expected container is missing, so `search_with_diagnostics()` surfaces it to the shell.
+- Return an empty list instead of raising from `search()` or `__parse_imgs__()` when a page cannot be parsed.
+- Return `None` from `info()` when the comic title cannot be parsed; otherwise finish with `return finalize_comic_info(comic, url)` to normalize/deduplicate chapter links and collect `parse_warnings`.
+
+### Optional: Search Pagination
+
+If the site paginates search results, set `supports_search_pagination = True` on the class, populate `self.search_next_url` during search, and implement `search_next_page(self, keyword: str, page_url: str) -> list[Comic]` with URL validation (see `downloader/sources/adapters/manhuagui.py` for the reference implementation).
+
+## Registration & Fixtures
+
+Add a registry entry in `downloader/sources/registry.py`:
 
 ```python
-def __parse_imgs__(self, url):
-    try:
-        self.driver.get(url)
-        img_urls = self.execute_js_safely(self.driver, self.config['imgs_js'], [])
-        return [u for u in img_urls if u and isinstance(u, str)]
-    except Exception as e:
-        logger.error('解析图片失败: {}', e, exc_info=True)
-        return []
+SOURCE_DEFINITIONS = (
+    # ...
+    SourceDefinition('example', 'ExampleComic'),
+)
 ```
 
-## Registration
-
-### `downloader/sources/registry.py`
-
-Add to `SOURCE_DEFINITIONS` tuple:
+Use optional flags when needed:
 
 ```python
-SourceDefinition('{name}', '{SiteName}Comic'),
+SourceDefinition(
+    'example',
+    'ExampleComic',
+    enabled=False,
+    deprecated=True,
+    capabilities=SourceCapabilities(search=True, info=True, download=True),
+),
 ```
 
-Optional fields: `enabled=False`, `deprecated=True`.
+Add the same source name to `configs/runtime.sample.json`:
 
-### `downloader.spec`
+```json
+{
+  "sources": {
+    "example": {
+      "enabled": true,
+      "browser_mode": "requests"
+    }
+  }
+}
+```
 
-No manual hidden import is needed for a new source adapter. The spec collects the full adapter package:
+The sample file contains all source names. Keep its existing entries and add the new one in registry order. Also add `'example'` to the expected set in `test_runtime_sample_matches_known_sources()` in `tests/test_sources.py`.
+
+### Detail Contract Fixture (Default-Enabled Sources)
+
+`tests/test_source_catalog_fixtures.py` asserts that every default-enabled source has a synthetic detail-page fixture at `tests/fixtures/sources/{module_name}-info.html` and is listed in `SOURCE_NAMES`.
+
+The fixture must satisfy these contract expectations (using the adapter's XPaths):
+
+- Comic title parses as `星海纪行` (nested elements inside the title node are encouraged to verify `node_text()`).
+- Exactly 1 chapter group with 2 chapters in reading order: `第一话` (`/chapter/1`) and `第二话` (`/chapter/2`).
+- Chapter `<a>` tags carry `data-chapter="1"` and `data-chapter="2"` so the shared parametrized tests can mutate links (e.g., bad `javascript:` href, protocol-relative href, duplicate href).
+- Note: if the adapter sets `reverse_volumes = True`, list `第二话` before `第一话` in the fixture HTML so reversed output is `['第一话', '第二话']`.
+
+```html
+<!doctype html>
+<html>
+  <body>
+    <div class="info-card"><h1><span>星海</span>纪行</h1></div>
+    <div class="chapter-wrap">
+      <a data-chapter="2" href="/chapter/2"><span>第二话</span></a>
+      <a data-chapter="1" href="/chapter/1"><span>第一话</span></a>
+    </div>
+  </body>
+</html>
+```
+
+## Packaging
+
+Do not add legacy top-level hidden imports. `downloader.spec` already collects the nested adapter package:
 
 ```python
 source_adapter_hiddenimports = collect_submodules('downloader.sources.adapters')
 ```
 
-After adding the adapter, run the PyInstaller spec test and build check to confirm it is bundled.
+After adding the adapter, run the PyInstaller spec test.
+
+## Validation Commands
+
+Run targeted checks first:
+
+```bash
+uv run python -m ruff check downloader/sources/adapters/example.py downloader/sources/registry.py tests/test_sources.py tests/test_source_catalog_fixtures.py
+uv run python -m ruff format downloader/sources/adapters/example.py
+uv run python -c "from downloader.sources import load_source_bindings; b = load_source_bindings(include_deprecated=True); print(sorted(b))"
+uv run python -c "import requests; from downloader.sources import load_source_bindings; b = load_source_bindings(include_deprecated=True)['example']; s = b.source_class('.', requests.Session(), None, profile=b.profile); print(s.base_url, s.browser_mode, sorted(s.config))"
+uv run python -m pytest tests/test_package_structure.py tests/test_sources.py tests/test_source_profiles.py tests/test_source_catalog_fixtures.py tests/test_source_verification.py tests/test_downloader_spec.py -q
+```
+
+Run the full suite when the change is not narrowly isolated:
+
+```bash
+uv run python -m pytest tests/ -q
+```
 
 ## Live XPath Test Script
 
-Run this to validate XPaths against the live site before finalizing:
+Run this against real URLs before finalizing when network access is available. Replace placeholders before running.
 
 ```bash
 uv run python -c "
-import json, sys, io
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-from lxml import etree
+import io
+import json
+import sys
+
 import requests
+from lxml import etree
 
-with open('configs/{name}.json', encoding='utf-8') as f:
-    config = json.load(f)
-headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Referer': config['base_url']}
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
-# Test search
-r = requests.get('{search_url}', headers=headers)
-r.encoding = 'utf-8'
-root = etree.HTML(r.text)
+module_name = 'example'
+search_url = 'https://www.example.com/search?q=test'
+manga_url = 'https://www.example.com/comic/123'
+chapter_url = 'https://www.example.com/comic/123/1'
+
+with open(f'configs/{module_name}.json', encoding='utf-8') as file:
+    config = json.load(file)
+
+headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    'Referer': config['base_url'],
+}
+
+parser = etree.HTMLParser()
+
+def html_root(url):
+    response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    response.encoding = 'utf-8'
+    return etree.HTML(response.text, parser)
+
+root = html_root(search_url)
 items = root.xpath(config['search_xpath'])
 print(f'Search: {len(items)} results')
 for item in items[:3]:
@@ -255,20 +347,26 @@ for item in items[:3]:
     url = item.xpath(config['search_extract']['url'])
     print(f'  {name[0] if name else \"?\"} -> {url[0] if url else \"?\"}')
 
-# Test manga info
-r2 = requests.get('{manga_url}', headers=headers)
-r2.encoding = 'utf-8'
-root2 = etree.HTML(r2.text)
-print(f'Name: {root2.xpath(config[\"info_name_xpath\"])[0].text}')
-print(f'Chapters: {len(root2.xpath(config[\"info_chapters_xpath\"]))}')
+root = html_root(manga_url)
+name = root.xpath(config['info_name_xpath'])
+print(f'Name nodes: {len(name)}')
+if 'info_chapters_xpath' in config:
+    chapters = root.xpath(config['info_chapters_xpath'])
+    print(f'Chapters: {len(chapters)}')
+if 'info_books_xpath' in config:
+    books = root.xpath(config['info_books_xpath'])
+    print(f'Books: {len(books)}')
+    if books:
+        vols = books[0].xpath(config['info_vols_xpath'])
+        print(f'First book volumes: {len(vols)}')
 
-# Test chapter images
-r3 = requests.get('{chapter_url}', headers=headers)
-r3.encoding = 'utf-8'
-root3 = etree.HTML(r3.text)
-imgs = root3.xpath(config['imgs_xpath'])
-print(f'Images: {len(imgs)}')
-for img in imgs[:2]:
-    print(f'  {img[:100]}')
+if 'imgs_xpath' in config:
+    root = html_root(chapter_url)
+    imgs = root.xpath(config['imgs_xpath'])
+    print(f'Images: {len(imgs)}')
+    for img in imgs[:2]:
+        print(f'  {img if isinstance(img, str) else etree.tostring(img, encoding=\"unicode\")[:100]}')
+else:
+    print('JS image config detected; validate through the adapter with an initialized browser.')
 "
 ```
