@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from downloader.download.job_browser import JobSummary, matching_jobs
-from downloader.download.job_store import JobStore, job_fingerprint, replace_record
+from downloader.download.job_store import JobStore, job_fingerprint, record_paths, replace_record
 from downloader.download.jobs import timestamp
 
 ENTRY_STATES = {'pending', 'applying', 'archived', 'restored', 'skipped', 'failed'}
@@ -152,7 +152,7 @@ class ArchiveBatchStore:
 
     def list_batches(self) -> tuple[list[ArchiveBatch], list[str]]:
         batches, errors = [], []
-        for path in self.directory.glob('*.json'):
+        for path in record_paths(self.directory):
             try:
                 batches.append(self.load(path.stem))
             except (ValueError, OSError) as exc:  # noqa: PERF203 - isolate corrupt batch files

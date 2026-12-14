@@ -8,9 +8,11 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from typing import TypeVar
 
 from downloader.download.job_browser import JobSummary
 from downloader.download.jobs import JOB_STATES, DownloadJob, JobVolume, timestamp
@@ -23,19 +25,35 @@ else:
 
 JOB_ID_LENGTH = 32
 WINDOWS_FILE_BUSY_ERRORS = {5, 32, 33}  # Access denied, sharing violation, lock violation.
+_T = TypeVar('_T')
 
 
-def replace_record(temporary: Path, target: Path) -> None:
-    """Publish the flushed file once a short-lived Windows file handle is released."""
+def _retry_busy(operation: Callable[[], _T]) -> _T:
     for delay in (0.02, 0.06, 0.15):
         try:
-            os.replace(temporary, target)
-            return
+            return operation()
         except PermissionError as exc:  # noqa: PERF203 - retry only a failed filesystem operation
             if getattr(exc, 'winerror', None) not in WINDOWS_FILE_BUSY_ERRORS:
                 raise
             time.sleep(delay)
-    os.replace(temporary, target)
+    return operation()
+
+
+def replace_record(temporary: Path, target: Path) -> None:
+    """Publish the flushed file once a short-lived Windows file handle is released."""
+    _retry_busy(lambda: os.replace(temporary, target))
+
+
+def record_paths(directory: Path, prefix: str = '') -> list[Path]:
+    """Unlike Path.glob, distinguish an unreadable directory from an empty library."""
+
+    def scan() -> list[Path]:
+        return [path for path in directory.iterdir() if path.match(f'{prefix}*.json')]
+
+    try:
+        return _retry_busy(scan)
+    except FileNotFoundError:
+        return []  # The library may not have created this directory yet.
 
 
 class JobStore:
@@ -115,7 +133,7 @@ class JobStore:
         if len(job_id) == JOB_ID_LENGTH:
             path = self.directory / f'{job_id}.json'
         else:
-            matches = list(self.directory.glob(f'{job_id}*.json'))
+            matches = record_paths(self.directory, job_id)
             if len(matches) > 1:
                 raise ValueError('任务 ID 前缀匹配多个任务，请输入更长的 ID。')
             path = matches[0] if matches else None
@@ -130,7 +148,7 @@ class JobStore:
 
     def list_jobs(self) -> tuple[list[DownloadJob], list[str]]:
         jobs, errors = [], []
-        for path in self.directory.glob('*.json'):
+        for path in record_paths(self.directory):
             try:
                 jobs.append(self._read(path))
             except (ValueError, OSError) as exc:  # noqa: PERF203 - isolate corrupt records
@@ -140,7 +158,7 @@ class JobStore:
     def list_summaries(self) -> tuple[list[JobSummary], list[str]]:
         """Re-scan metadata each time; retain no chapter/image lists between reads."""
         summaries, errors = [], []
-        paths = set(self.directory.glob('*.json'))
+        paths = set(record_paths(self.directory))
         for stale in self._summaries.keys() - paths:
             del self._summaries[stale]
         for stale in self._summary_errors.keys() - paths:

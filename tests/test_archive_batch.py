@@ -600,6 +600,45 @@ def test_restore_cancel_and_journal_failure_leave_archives_untouched(batch_store
     assert batch_store.load(batch.id).entries[0].status == 'pending'
 
 
+@pytest.mark.parametrize('operation', ['jobs', 'summaries', 'prefix', 'batches'])
+@pytest.mark.parametrize('recover', [True, False])
+def test_record_scans_distinguish_busy_directories_from_empty_history(
+    batch_store, monkeypatch, operation, recover
+):
+    job = archived_job(batch_store.jobs)
+    archive = batch_store.jobs.archive_view()
+    batch = batch_store.create(operation='restore')
+    directory = batch_store.directory if operation == 'batches' else archive.directory
+    scan = Path.iterdir
+    attempts = 0
+
+    def busy(path):
+        nonlocal attempts
+        if path == directory:
+            attempts += 1
+            if not recover or attempts == 1:
+                error = PermissionError('directory busy')
+                error.winerror = 32
+                raise error
+        return scan(path)
+
+    monkeypatch.setattr(Path, 'iterdir', busy)
+    read = {
+        'jobs': archive.list_jobs,
+        'summaries': archive.list_summaries,
+        'prefix': lambda: ([archive.load(job.id[:12])], []),
+        'batches': batch_store.list_batches,
+    }[operation]
+    if recover:
+        records, errors = read()
+        assert not errors and attempts == 2
+        assert [record.id for record in records] == [batch.id if operation == 'batches' else job.id]
+    else:
+        with pytest.raises(PermissionError, match='directory busy'):
+            read()
+        assert attempts == 4
+
+
 def test_restore_cli_preview_apply_show_and_history(batch_store):
     job = archived_job(batch_store.jobs)
     preview = run_cli(batch_store, 'restore', 'find', '星海', 'TEST')

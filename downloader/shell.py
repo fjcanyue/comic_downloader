@@ -714,7 +714,7 @@ class Shell(cmd.Cmd):
                 query = self._show_task_detail(query)
             else:
                 self._show_task_list(query)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             self.presenter.warn(str(exc))
             return
         self.task_query = query
@@ -841,7 +841,11 @@ class Shell(cmd.Cmd):
         """retry [序号/任务ID/all]：查看或恢复下载；tasks 中的计划使用任务 ID，章节记录支持序号。"""
         self.last_command_ok = False
         selection = arg.strip().casefold()
-        jobs, errors = self.job_store.list_jobs()
+        try:
+            jobs, errors = self.job_store.list_jobs()
+        except OSError as exc:
+            self.presenter.warn(f'无法读取任务目录：{exc}')
+            return
         if selection and selection != 'all':
             matches = [
                 job
