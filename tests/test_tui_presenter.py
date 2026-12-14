@@ -830,11 +830,12 @@ def test_search_results_renders_source_stats_when_provided():
     )
 
     rendered = output.getvalue()
-    assert '源状态' in rendered
-    assert '摩锐漫画' in rendered
-    assert '1.2s' in rendered
-    assert '读漫屋' in rendered
-    assert 'timeout' in rendered
+    assert '源状态:' in rendered
+    stats_section = rendered.split('源状态:', 1)[1].splitlines()
+    stats_lines = [line for line in stats_section if line.strip()]
+    assert len(stats_lines) == 2
+    assert '成功 摩锐漫画 (1.2s)' in stats_lines[0]
+    assert '失败 读漫屋 (timeout)' in stats_lines[1]
 
 
 def test_search_results_omits_source_stats_line_when_not_provided():
@@ -861,6 +862,16 @@ def test_search_results_renders_source_stats_for_empty_results():
     assert '未找到' in rendered
     assert '源状态' in rendered
     assert '摩锐漫画' in rendered
+
+
+def test_search_waiting_lists_pending_sources_and_folds_long_lists():
+    short = TerminalPresenter.search_waiting(5, 7, 6.4, ['摩锐漫画', '图库漫画'])
+    assert short.plain == '搜索 5/7 · 已用 6.4s · 等待: 摩锐漫画, 图库漫画'
+
+    folded = TerminalPresenter.search_waiting(
+        1, 6, 1.2, ['读漫屋', '看漫画', '摩锐漫画', '图库漫画', '31漫画']
+    )
+    assert folded.plain == '搜索 1/6 · 已用 1.2s · 等待: 读漫屋, 看漫画, 摩锐漫画 等 5 个源'
 
 
 # ---------------------------------------------------------------------------

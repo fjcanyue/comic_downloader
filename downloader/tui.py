@@ -961,6 +961,20 @@ class TerminalPresenter:
             f'{SEARCH_STATE_LABELS[outcome.state]} · {len(outcome.results)} 条 · {outcome.duration:.1f}s'
         )
 
+    @staticmethod
+    def search_waiting(
+        completed: int,
+        total: int,
+        elapsed: float,
+        pending_sources: Sequence[str],
+    ) -> Text:
+        max_shown = 3
+        shown = list(pending_sources[:max_shown])
+        waiting = ', '.join(shown)
+        if len(pending_sources) > max_shown:
+            waiting = f'{waiting} 等 {len(pending_sources)} 个源'
+        return Text(f'搜索 {completed}/{total} · 已用 {elapsed:.1f}s · 等待: {waiting}')
+
     def search_report(self, outcomes: list[SearchOutcome]) -> None:
         table = Table(title='各源最近搜索请求', header_style=f'bold {ACCENT}', border_style=MUTED)
         compact = self.console.width < COMPACT_SEARCH_WIDTH
@@ -1074,19 +1088,22 @@ class TerminalPresenter:
         self.info('f <关键词> 筛选名称 / 作者 / 源；f 清除。i / d 使用表中原序号。')
 
     def _print_source_stats(self, source_stats: list[SourceStat] | None) -> None:
-        """在结果下方渲染一行紧凑的各源执行状态，帮助用户一眼看出哪个源失败了。"""
+        """在结果下方逐行渲染各源执行状态，帮助用户一眼看出哪个源失败了。"""
         if not source_stats:
             return
-        parts: list[str] = []
+        lines = Text('源状态:', style=MUTED)
         for stat in source_stats:
+            lines.append('\n  ')
             if stat.ok:
-                parts.append(f'[{SUCCESS}]成功[/] {stat.display_name} ({stat.duration:.1f}s)')
+                lines.append('成功', style=SUCCESS)
+                lines.append(f' {stat.display_name} ({stat.duration:.1f}s)', style=MUTED)
             else:
                 detail = stat.error or '失败'
                 if len(detail) > MAX_URL_DISPLAY_WIDTH:
                     detail = detail[: MAX_URL_DISPLAY_WIDTH - 1] + '…'
-                parts.append(f'[{ERROR}]失败[/] {stat.display_name} ({detail})')
-        self.print(f'[{MUTED}]源状态: {"  ".join(parts)}[/]')
+                lines.append('失败', style=ERROR)
+                lines.append(f' {stat.display_name} ({detail})', style=MUTED)
+        self.print(lines)
 
     # ------------------------------------------------------------------
     # 动漫详情

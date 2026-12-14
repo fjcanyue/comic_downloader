@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import ExitStack
 from dataclasses import replace
@@ -54,6 +55,10 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
     http: requests.Session
     profile: Any
     last_page_load_result: PageLoadResult | None = None
+    http_timeout_seconds: float = 30
+    allow_browser_fallback: bool = True
+    max_browser_wait_seconds: float | None = None
+    page_load_cancel_event: threading.Event | None = None
 
     def _source_browser_mode(self) -> BrowserModeName:
         return normalize_browser_mode(self._source_profile_value('browser_mode', REQUESTS_MODE))
@@ -398,6 +403,13 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
             self.last_page_load_result = PageLoadResult(failure_reason='无效的页面加载参数')
             return None
 
+        wait_seconds = self._browser_wait_seconds()
+        if (
+            self.max_browser_wait_seconds is not None
+            and wait_seconds > self.max_browser_wait_seconds
+        ):
+            wait_seconds = self.max_browser_wait_seconds
+
         request = PageLoadRequest(
             url=url,
             base_url=self._source_base_url(),
@@ -407,8 +419,10 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
             encoding=options.encoding,
             headers=headers,
             wait_selector=self._browser_wait_selector(),
-            wait_seconds=self._browser_wait_seconds(),
+            wait_seconds=wait_seconds,
             diagnostics_dir=Path(self.output_dir or '.') / SELENIUMBASE_DIAGNOSTIC_DIR,
+            http_timeout=self.http_timeout_seconds,
+            cancel_event=self.page_load_cancel_event,
         )
         try:
             result = self._load_page_for_legacy_parse_html(request)
@@ -433,6 +447,13 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
             return result
         if result.required_browser_mode != SELENIUMBASE_MODE:
             return result
+        if not self.allow_browser_fallback:
+            return replace(
+                result,
+                failure_reason='browser_fallback_skipped',
+                error_message='请求受限（搜索阶段已跳过浏览器回退，可在配置中为该源切换浏览器模式）',
+                recoverable=False,
+            )
         return self._load_with_temporary_seleniumbase_context(request, loader)
 
     def _load_with_temporary_seleniumbase_context(
@@ -446,6 +467,12 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
         )
 
         for attempt in range(1, SELENIUMBASE_HTML_MAX_ATTEMPTS + 1):
+            if request.cancel_event is not None and request.cancel_event.is_set():
+                return PageLoadResult(
+                    failure_reason='cancelled',
+                    error_message='页面加载已取消',
+                    browser_mode=SELENIUMBASE_MODE,
+                )
             context = self._seleniumbase_context()
             with ExitStack() as stack:
                 try:
@@ -463,9 +490,11 @@ class HtmlParsingMixin(HtmlExtractionMixin, SeleniumBaseDiagnosticsMixin):
                     retry_adapters.browsers[SELENIUMBASE_MODE] = seleniumbase_browser
                     last_result = loader.load(retry_request, retry_adapters)
 
-            if last_result.ok:
+            if last_result.ok or last_result.failure_reason == 'cancelled':
                 return last_result
             if attempt < SELENIUMBASE_HTML_MAX_ATTEMPTS:
+                if request.cancel_event is not None and request.cancel_event.is_set():
+                    return last_result
                 time.sleep(SELENIUMBASE_RETRY_BACKOFF_SECONDS)
 
         return last_result

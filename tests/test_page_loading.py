@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -305,3 +306,61 @@ def test_legacy_parse_html_returns_root_and_records_last_page_load_result():
     assert source.last_page_load_result.ok is True
     assert source.last_page_load_result is not None
     assert source.last_page_load_result.root is root
+
+
+def test_requests_uses_custom_http_timeout_from_request():
+    http = FakeHttp(FakeResponse(200, '<html><body><h1>Fast</h1></body></html>'))
+    loader = PageLoader()
+
+    result = loader.load(
+        PageLoadRequest(
+            url='https://example.test/search',
+            base_url='https://example.test',
+            browser_mode=REQUESTS_MODE,
+            http_timeout=12.0,
+            diagnostics_dir=Path('unused-diagnostics'),
+        ),
+        PageLoadAdapters(http=http),
+    )
+
+    assert result.ok is True
+    assert http.get_calls == [
+        (
+            'https://example.test/search',
+            {'timeout': 12.0, 'headers': {'referer': 'https://example.test'}},
+        )
+    ]
+
+
+def test_seleniumbase_load_aborts_promptly_when_cancel_event_is_set(tmp_path):
+    cancel_event = threading.Event()
+    browser = FakeSeleniumBaseBrowser('<html><body><h1>Never</h1></body></html>')
+
+    def cancel_on_first_sleep(seconds: float):
+        browser.sleep_calls.append(seconds)
+        cancel_event.set()
+
+    browser.sleep = cancel_on_first_sleep
+    loader = PageLoader()
+    diagnostics_dir = tmp_path / 'diag'
+
+    result = loader.load(
+        PageLoadRequest(
+            url='https://example.test/search',
+            base_url='https://example.test',
+            browser_mode=SELENIUMBASE_MODE,
+            wait_seconds=20.0,
+            diagnostics_dir=diagnostics_dir,
+            cancel_event=cancel_event,
+        ),
+        PageLoadAdapters(
+            http=FakeHttp(FakeResponse(200, '')),
+            browsers={SELENIUMBASE_MODE: browser},
+        ),
+    )
+
+    assert result.ok is False
+    assert result.failure_reason == 'cancelled'
+    assert browser.captcha_calls == 0
+    assert len(browser.sleep_calls) == 1
+    assert not diagnostics_dir.exists()

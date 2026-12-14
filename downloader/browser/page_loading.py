@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from io import StringIO
@@ -17,6 +18,13 @@ from downloader.browser.modes import CLOAKBROWSER_MODE, SELENIUMBASE_MODE, Brows
 
 BLOCK_FALLBACK_STATUS_CODES = {403, 429}
 ERROR_CHAIN_LIMIT = 5
+CANCEL_SLEEP_SLICE_SECONDS = 0.25
+
+
+class _PageLoadCancelledError(Exception):
+    pass
+
+
 PROXY_ENVIRONMENT_KEYS = (
     'HTTP_PROXY',
     'HTTPS_PROXY',
@@ -41,6 +49,8 @@ class PageLoadRequest:
     wait_selector: str | None = None
     wait_seconds: float = 0
     diagnostics_dir: str | Path | None = None
+    http_timeout: float = 30
+    cancel_event: threading.Event | None = None
 
 
 @dataclass(frozen=True)
@@ -88,13 +98,13 @@ class PageLoader:
             response = adapters.http.post(
                 request.url,
                 data=request.data,
-                timeout=30,
+                timeout=request.http_timeout,
                 headers=request_headers,
             )
         else:
             response = adapters.http.get(
                 request.url,
-                timeout=30,
+                timeout=request.http_timeout,
                 headers=request_headers,
             )
         status_code = getattr(response, 'status_code', None)
@@ -137,16 +147,26 @@ class PageLoader:
                 recoverable=True,
             )
         try:
+            self._check_cancelled(request)
             browser.activate_cdp_mode(request.url)
-            browser.sleep(10)
+            self._sleep_with_cancel(browser.sleep, 10, request)
+            self._check_cancelled(request)
             solve_captcha = getattr(browser, 'solve_captcha', None)
             if callable(solve_captcha):
                 solve_captcha()
-            browser.sleep(5)
+            self._sleep_with_cancel(browser.sleep, 5, request)
+            self._check_cancelled(request)
             self._wait_for_seleniumbase(request, browser)
+            self._check_cancelled(request)
             html = self._seleniumbase_page_source(browser)
             return PageLoadResult(
                 root=etree.parse(StringIO(html), self.parser),
+                browser_mode=SELENIUMBASE_MODE,
+            )
+        except _PageLoadCancelledError:
+            return PageLoadResult(
+                failure_reason='cancelled',
+                error_message='页面加载已取消',
                 browser_mode=SELENIUMBASE_MODE,
             )
         except Exception as e:
@@ -168,15 +188,43 @@ class PageLoader:
                 recoverable=False,
             )
         try:
+            self._check_cancelled(request)
             browser.get(request.url)
+            self._check_cancelled(request)
             self._wait_for_webdriver(request, browser)
+            self._check_cancelled(request)
             html = self._webdriver_page_source(browser)
             return PageLoadResult(
                 root=etree.parse(StringIO(html), self.parser),
                 browser_mode=browser_mode,
             )
+        except _PageLoadCancelledError:
+            return PageLoadResult(
+                failure_reason='cancelled',
+                error_message='页面加载已取消',
+                browser_mode=browser_mode,
+            )
         except Exception as e:
             return self.browser_failure_result(request, browser, e, browser_mode)
+
+    @staticmethod
+    def _check_cancelled(request: PageLoadRequest) -> None:
+        if request.cancel_event is not None and request.cancel_event.is_set():
+            raise _PageLoadCancelledError
+
+    def _sleep_with_cancel(self, sleep_fn: Any, seconds: float, request: PageLoadRequest) -> None:
+        if seconds <= 0:
+            return
+        if request.cancel_event is None:
+            sleep_fn(seconds)
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            self._check_cancelled(request)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            sleep_fn(min(CANCEL_SLEEP_SLICE_SECONDS, remaining))
 
     def browser_failure_result(
         self,
@@ -205,7 +253,7 @@ class PageLoader:
                 wait_for_selector(request.wait_selector, timeout=request.wait_seconds)
             return
         if request.wait_seconds > 0:
-            time.sleep(request.wait_seconds)
+            self._sleep_with_cancel(time.sleep, request.wait_seconds, request)
 
     def _webdriver_page_source(self, browser: Any) -> str:
         page_source = getattr(browser, 'page_source', None)
@@ -222,7 +270,7 @@ class PageLoader:
         if request.wait_selector:
             browser.cdp.find(request.wait_selector, timeout=request.wait_seconds)
         elif request.wait_seconds > 0:
-            browser.sleep(request.wait_seconds)
+            self._sleep_with_cancel(browser.sleep, request.wait_seconds, request)
 
     def _seleniumbase_page_source(self, browser: Any) -> str:
         cdp = getattr(browser, 'cdp', None)

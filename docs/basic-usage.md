@@ -291,18 +291,25 @@ q
 comic_downloader --config configs/runtime.sample.json
 ```
 
-配置文件可以覆盖启用的动漫源和运行时 `browser_mode`。示例文件见
+配置文件可以覆盖启用的动漫源、运行时 `browser_mode` 以及搜索超时配置。示例文件见
 `configs/runtime.sample.json`。其中 `sources.<源名>.enabled` 会覆盖
 `downloader/sources/registry.py` 中的默认启用状态；`sources.<源名>.browser_mode`
 会写入该源的 `SourceProfile`，优先级高于单站点 `configs/*.json` 中的
-`browser_mode`，但不会修改源类本身：
+`browser_mode`，但不会修改源类本身；`search.timeout_seconds` 和
+`search.driver_timeout_seconds` 分别设置 HTTP 源和浏览器源的单源搜索超时（秒），
+也可以通过 `sources.<源名>.search_timeout_seconds` 单独指定某个源的超时：
 
 ```json
 {
+  "search": {
+    "timeout_seconds": 15,
+    "driver_timeout_seconds": 35
+  },
   "sources": {
     "morui": {
       "enabled": true,
-      "browser_mode": "seleniumbase"
+      "browser_mode": "seleniumbase",
+      "search_timeout_seconds": 40
     },
     "maofly": {
       "enabled": false,
@@ -310,4 +317,11 @@ comic_downloader --config configs/runtime.sample.json
     }
   }
 }
+```
+
+也可以在命令行中直接临时覆盖搜索超时（优先级高于配置文件）：
+
+```bash
+comic_downloader --search-timeout 10 --search-driver-timeout 25 search 猎人
+comic_downloader agent search 猎人 --search-timeout 10 --search-driver-timeout 25
 ```

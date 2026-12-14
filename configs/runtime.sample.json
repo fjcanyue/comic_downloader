@@ -1,4 +1,8 @@
 {
+  "search": {
+    "timeout_seconds": 15,
+    "driver_timeout_seconds": 35
+  },
   "sources": {
     "boya": {
       "enabled": false,

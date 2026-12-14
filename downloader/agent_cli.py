@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
@@ -24,13 +25,46 @@ from downloader.sources import validate_runtime_config_sources
 AGENT_DOWNLOAD_LOCK = uuid5(NAMESPACE_URL, 'comic_downloader/agent/download').hex
 
 
+def positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('必须为大于 0 的数字') from None
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError('必须为大于 0 的数字')
+    return number
+
+
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
         prog='comic_downloader agent', description='漫画搜索与下载 JSON 接口'
     )
     cli.add_argument('--config', help='下载器运行配置文件')
+    cli.add_argument(
+        '--search-timeout',
+        type=positive_float,
+        help='HTTP 源单源搜索超时（秒）',
+    )
+    cli.add_argument(
+        '--search-driver-timeout',
+        type=positive_float,
+        help='浏览器源单源搜索超时（秒）',
+    )
     commands = cli.add_subparsers(dest='command', required=True)
-    commands.add_parser('search', help='跨源搜索').add_argument('keyword')
+    search_cmd = commands.add_parser('search', help='跨源搜索')
+    search_cmd.add_argument('keyword')
+    search_cmd.add_argument(
+        '--search-timeout',
+        type=positive_float,
+        default=argparse.SUPPRESS,
+        help='HTTP 源单源搜索超时（秒）',
+    )
+    search_cmd.add_argument(
+        '--search-driver-timeout',
+        type=positive_float,
+        default=argparse.SUPPRESS,
+        help='浏览器源单源搜索超时（秒）',
+    )
     commands.add_parser('local', help='读取本地作品目录与已有任务来源').add_argument(
         'directory', type=Path
     )
@@ -219,6 +253,13 @@ def run(args: argparse.Namespace) -> dict:
     config = RuntimeConfig.load(args.config) if args.config else None
     if config:
         validate_runtime_config_sources(config)
+    search_timeout = getattr(args, 'search_timeout', None)
+    search_driver_timeout = getattr(args, 'search_driver_timeout', None)
+    if search_timeout is not None or search_driver_timeout is not None:
+        config = (config or RuntimeConfig()).with_search_overrides(
+            timeout_seconds=search_timeout,
+            driver_timeout_seconds=search_driver_timeout,
+        )
     shell = Shell(str(root), runtime_config=config)
     shell.plain = True
     shell.paginate_output = False

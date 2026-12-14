@@ -304,3 +304,81 @@ def test_cli_exception_reports_failure_and_releases_resources(monkeypatch, capsy
     assert main_module.main() == 1
     assert shell.context.destroyed is True
     assert '网络连接失败' in capsys.readouterr().out
+
+
+def test_cli_search_timeout_options_override_runtime_config(monkeypatch, tmp_path):
+    config_path = tmp_path / 'runtime.json'
+    config_path.write_text(
+        '{"search": {"timeout_seconds": 20, "driver_timeout_seconds": 50}, '
+        '"sources": {"morui": {"enabled": true, "search_timeout_seconds": 40}}}',
+        encoding='utf-8',
+    )
+    created_shells = []
+
+    def make_shell(output_path, overwrite=False, runtime_config=None):
+        shell = FakeShell(output_path, overwrite, runtime_config)
+        created_shells.append(shell)
+        return shell
+
+    monkeypatch.setattr(main_module, 'Shell', make_shell)
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        [
+            'comic_downloader',
+            '--config',
+            str(config_path),
+            '--search-timeout',
+            '9',
+            '--search-driver-timeout=22.5',
+            str(tmp_path),
+        ],
+    )
+
+    assert main_module.main() == 0
+    runtime_config = created_shells[0].runtime_config
+    assert runtime_config.search.timeout_seconds == 9.0
+    assert runtime_config.search.driver_timeout_seconds == 22.5
+    assert runtime_config.cli_search.timeout_seconds == 9.0
+    assert runtime_config.cli_search.driver_timeout_seconds == 22.5
+    assert runtime_config.search_timeout_override('morui') == 40.0
+
+
+def test_cli_search_timeout_works_without_config_file(monkeypatch, tmp_path):
+    created_shells = []
+
+    def make_shell(output_path, overwrite=False, runtime_config=None):
+        shell = FakeShell(output_path, overwrite, runtime_config)
+        created_shells.append(shell)
+        return shell
+
+    monkeypatch.setattr(main_module, 'Shell', make_shell)
+    monkeypatch.setattr(sys, 'argv', ['comic_downloader', '--search-timeout=7.5', str(tmp_path)])
+
+    assert main_module.main() == 0
+    runtime_config = created_shells[0].runtime_config
+    assert runtime_config is not None
+    assert runtime_config.search.timeout_seconds == 7.5
+    assert runtime_config.search.driver_timeout_seconds is None
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['--search-timeout'],
+        ['--search-timeout='],
+        ['--search-timeout', '0'],
+        ['--search-timeout', '-5'],
+        ['--search-timeout', 'abc'],
+        ['--search-timeout', 'nan'],
+        ['--search-timeout', '10', '--search-timeout', '20'],
+        ['--search-driver-timeout', '0'],
+        ['--search-driver-timeout=inf'],
+        ['--search-driver-timeout=10', '--search-driver-timeout=15'],
+    ],
+)
+def test_invalid_search_timeout_cli_options_fail_before_shell_creation(monkeypatch, capsys, args):
+    monkeypatch.setattr(main_module, 'Shell', lambda *a, **kw: pytest.fail('unexpected Shell'))
+    monkeypatch.setattr(sys, 'argv', ['comic_downloader', *args])
+    assert main_module.main() == 2
+    assert '参数错误' in capsys.readouterr().out
