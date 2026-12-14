@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, tzinfo
 from typing import Any
 
 from rich import box
@@ -69,6 +70,32 @@ SEARCH_STATE_LABELS = {
 MIN_SOURCE_CODE_COLUMN_WIDTH = 88
 MAX_COMMAND_PANEL_WIDTH = 96
 MAX_SOURCE_PANEL_WIDTH = 112
+
+
+def _to_local_datetime(value: datetime, tz: tzinfo | None = None) -> datetime:
+    return value.astimezone(tz)
+
+
+def format_local_timestamp(
+    value: str,
+    fmt: str = '%Y-%m-%d %H:%M:%S',
+    *,
+    tz: tzinfo | None = None,
+) -> str:
+    """将 ISO-8601 时间字符串转换为本地时区后格式化；空值或无法解析时原样返回。"""
+    text = value.strip()
+    if not text:
+        return ''
+    normalized = f'{text[:-1]}+00:00' if text.endswith(('Z', 'z')) else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return value
+    if parsed.tzinfo is not None:
+        parsed = _to_local_datetime(parsed, tz)
+    elif tz is not None:
+        parsed = parsed.replace(tzinfo=tz)
+    return parsed.strftime(fmt)
 
 
 @dataclass(frozen=True)
@@ -644,7 +671,7 @@ class TerminalPresenter:
             table.add_column('完成', justify='right')
             table.add_column('状态')
         if wide:
-            table.add_column('更新（UTC）', style=MUTED, no_wrap=True)
+            table.add_column('更新时间', style=MUTED, no_wrap=True)
         for job in jobs:
             summary = JobSummary.from_job(job) if isinstance(job, DownloadJob) else job
             count = f'{summary.total - summary.remaining}/{summary.total}'
@@ -661,7 +688,7 @@ class TerminalPresenter:
             else:
                 cells.extend([Text(count), Text(JOB_STATE_LABELS[job.state], style=status_style)])
             if wide:
-                cells.append(Text(job.updated_at[:16].replace('T', ' ')))
+                cells.append(Text(format_local_timestamp(job.updated_at, '%Y-%m-%d %H:%M')))
             table.add_row(*cells)
         self.print(table)
         if archived:
@@ -726,7 +753,8 @@ class TerminalPresenter:
         overview.append(f'\n方向 {direction}', style=f'bold {ACCENT}')
         overview.append(f'\n条件 已完成 · {batch.keyword or "全部"}（独立于当前浏览筛选）')
         overview.append(
-            f'\n固定候选 {len(batch.entries)} 项 · 第 {page}/{pages} 页 · 创建 {batch.created_at}',
+            f'\n固定候选 {len(batch.entries)} 项 · 第 {page}/{pages} 页 · 创建 '
+            f'{format_local_timestamp(batch.created_at)}',
             style=MUTED,
         )
         overview.append('\n仅移动计划记录；漫画、图片、ZIP 文件保持不变。', style=MUTED)
@@ -813,12 +841,15 @@ class TerminalPresenter:
         pages = max(1, (len(batches) + size - 1) // size)
         self.info(f'批次历史 · 当前保存路径 · 共 {len(batches)} 项 · 第 {page}/{pages} 页')
         table = Table(header_style=f'bold {ACCENT}', border_style=MUTED, box=box.SIMPLE_HEAD)
-        for name in ('批次 ID', '条件 / 创建时间（UTC）', '候选 / 状态'):
+        for name in ('批次 ID', '条件 / 创建时间', '候选 / 状态'):
             table.add_column(name, overflow='fold')
         for batch in batches[(page - 1) * size : page * size]:
             table.add_row(
                 Text(batch.id),
-                Text(f'{batch.label} · {batch.keyword or "全部已完成"}\n{batch.created_at[:19]}'),
+                Text(
+                    f'{batch.label} · {batch.keyword or "全部已完成"}\n'
+                    f'{format_local_timestamp(batch.created_at)}'
+                ),
                 Text(f'{len(batch.entries)} 项\n{BATCH_STATE_LABELS[batch.state]}'),
             )
         if batches:
@@ -846,7 +877,8 @@ class TerminalPresenter:
                     f'任务：{job.id}\n漫画：{job.comic_name}\n源：{job.source_name}\n'
                     f'URL：{job.comic_url or "未记录"}\n状态：{JOB_STATE_LABELS[job.state]}\n'
                     f'已完成：{len(job.volumes) - remaining}/{len(job.volumes)}\n'
-                    f'更新时间（UTC）：{job.updated_at}'
+                    f'创建时间：{format_local_timestamp(job.created_at)}\n'
+                    f'更新时间：{format_local_timestamp(job.updated_at)}'
                 ),
                 title='归档计划详情' if archived else '任务详情',
                 border_style=ACCENT,
