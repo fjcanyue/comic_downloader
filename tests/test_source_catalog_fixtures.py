@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -187,6 +188,71 @@ def test_api_http_error_releases_response_and_returns_no_details(tmp_path, monke
     monkeypatch.setattr(source.http, 'get', lambda *args, **kwargs: response)
     assert source._api_get('/api/manga/get') is None
     assert response.closed
+
+
+def test_manhuafree_reads_lazy_pages_in_reader_order(tmp_path):
+    source, http = source_fixture('manhuafree', tmp_path)
+    assert source.uses_driver_for_download()
+    assert not source.uses_driver_for_search()
+    visited = []
+    source.driver = SimpleNamespace(
+        get=visited.append,
+        page_source="""
+        <img data-path="/ad" data-src="/ad">
+        <div id="chapcontent">
+          <div><img data-path="/z" data-src="https://cdn.test/z" src="https://cdn.test/z"></div>
+          <div><img data-path="/a" data-src="//cdn.test/a" src="data:image/gif;base64,AA"></div>
+        </div>
+        """,
+    )
+    assert source.parse_images(PAGE) == ['https://cdn.test/z', 'https://cdn.test/a']
+    assert visited == [PAGE]
+    assert not http.calls
+
+
+def test_manhuafree_incomplete_reader_does_not_save_partial_chapter(tmp_path):
+    source, _ = source_fixture('manhuafree', tmp_path)
+    source.driver = SimpleNamespace(
+        get=lambda url: None,
+        page_source="""
+        <div id="chapcontent">
+          <img data-path="/1" data-src="/1">
+          <img data-path="/2" src="data:image/gif;base64,AA">
+        </div>
+        """,
+    )
+    with pytest.raises(RuntimeError, match='图片地址缺失'):
+        source.parse_images(PAGE)
+
+
+def test_manhuafree_reader_error_uses_v2_and_site_decoder(tmp_path, monkeypatch):
+    source, http = source_fixture('manhuafree', tmp_path)
+    scripts = []
+
+    def decode(script):
+        scripts.append(script)
+        return [{'order': 2, 'url': '/2.webp'}, {'order': 1, 'url': '/1.webp'}]
+
+    source.driver = SimpleNamespace(
+        get=lambda url: None,
+        page_source='<div id="chapterContent" data-ms="12" data-cs="34">获取数据失败</div>',
+        execute_script=decode,
+    )
+    images = {'images': 'encoded-pages', 'line': 2}
+    payload = {'status': True, 'data': {'info': {'images': images}}}
+
+    def get(url, **kwargs):
+        assert url == BASE + '/api/v2/chapter/getinfo'
+        assert kwargs['params'] == {'m': '12', 'c': '34'}
+        return FixtureResponse(url, json.dumps(payload))
+
+    monkeypatch.setattr(http, 'get', get)
+    assert source.parse_images(PAGE) == [
+        'https://c-nd2-1.6wm.top/1.webp',
+        'https://c-nd2-1.6wm.top/2.webp',
+    ]
+    assert len(scripts) == 1
+    assert '"encoded-pages"' in scripts[0]
 
 
 def add_more_marker(http):
