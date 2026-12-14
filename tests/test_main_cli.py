@@ -269,6 +269,13 @@ def test_missing_config_path_exits_before_shell_creation(monkeypatch, capsys):
         ['download_vols', 'https://example.test/comic', 'first'],
         ['download_vols', 'https://example.test/comic', '1', '5', '2'],
         ['download_vols', 'https://example.test/comic', '1', '2', '3', '4'],
+        ['download_vols', 'https://example.test/comic', '1:4-2'],
+        ['download_vols', 'https://example.test/comic', '0:1'],
+        ['download_vols', 'https://example.test/comic', '1:0'],
+        ['download_vols', 'https://example.test/comic', '1:1,,2'],
+        ['download_vols', 'https://example.test/comic', '1:1', '2'],
+        ['download_vols', 'https://example.test/comic', '1:2-', '3:1'],
+        ['download_vols', 'https://example.test/comic', '1:' + '1' * 5000],
         ['output', 'typo', 'argument'],
         ['--config=a.json', '--config=b.json'],
         ['sources', 'extra'],
@@ -284,7 +291,7 @@ def test_invalid_arguments_fail_before_shell_creation(monkeypatch, capsys, args)
     assert '参数错误' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize('range_args', [['1'], ['1', '3'], ['1', '2', '3']])
+@pytest.mark.parametrize('range_args', [['1'], ['1', '3'], ['1', '2', '3'], ['1:2,4-6', '2:1']])
 def test_cli_accepts_all_documented_range_forms(range_args):
     args = ['download_vols', 'https://example.test/comic', *range_args]
     _, command, parsed_args = main_module._parse_command(args)

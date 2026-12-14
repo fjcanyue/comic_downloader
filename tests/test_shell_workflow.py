@@ -420,6 +420,113 @@ def test_browser_v_rejects_changed_catalog_or_failed_reload_without_creating_job
     assert '请按 r 刷新' in '\n'.join(state.report)
 
 
+@pytest.fixture
+def multi_book(shell, monkeypatch):
+    original = WorkflowSource.info
+
+    def info(source, url):
+        comic = original(source, url)
+        extra = ComicBook()
+        extra.name = '番外'
+        extra.vols = [ComicVolume(f'第{i}话', f'{source.base_url}/extra/{i}') for i in range(1, 4)]
+        comic.books.append(extra)
+        return comic
+
+    monkeypatch.setattr(WorkflowSource, 'info', info)
+    shell.onecmd('s 漫画')
+    comic = shell.context.searched_results[1]
+    item = SearchItem.from_comic(1, comic)
+    state = BrowserState(
+        tuple(SearchItem.from_comic(i, c) for i, c in enumerate(shell.context.searched_results)),
+        '漫画',
+        shell.search_generation,
+        selected=1,
+    )
+    detail = Detail.from_comic(item, comic)
+    detail.marked = {2: {1}, 1: {1, 3, 4}}
+    state.remember(item, detail)
+    return state, detail, DownloadAction(shell.search_generation, item, detail.selection())
+
+
+@pytest.mark.parametrize('mode', ['browser', 'shell', 'direct'])
+def test_multi_download_creates_one_ordered_job_without_overlaps(shell, multi_book, mode):
+    state, detail, action = multi_book
+    args = ['2:1', '1:4,1,3-4', '1:3', '2:1']
+    if mode == 'browser':
+        shell.onecmd('i 1')
+        shell._browser_download(action, state)
+        assert not detail.marked
+        assert '等同命令：v 1:1,3-4 2:1' in state.report
+        assert any(line.startswith('[1] 正篇 · 1  第1话：downloaded') for line in state.report)
+        assert any(line.startswith('[2] 番外 · 1  第1话：downloaded') for line in state.report)
+    elif mode == 'direct':
+        assert main_module._run_command(shell, 'download_vols', [action.item.url, *args]) == 0
+    else:
+        shell.onecmd('i 2')
+        shell.onecmd('v ' + ' '.join(args))
+    jobs, errors = shell.job_store.list_jobs()
+    assert shell.last_command_ok and not errors and len(jobs) == 1
+    job = jobs[0]
+    assert job.state == 'completed' and job.source_name == 'second'
+    assert [v.book_name for v in job.volumes] == ['正篇', '正篇', '正篇', '番外']
+    expected = [f'https://second.test/{path}' for path in ['1', '3', '4', 'extra/1']]
+    assert [v.url for v in job.volumes] == shell.context.source.downloaded_urls == expected
+
+
+@pytest.mark.parametrize('invalid', ['1:1 2:1-999999999', '1:1 3:1', '1:1 1', '1:1-2,'])
+def test_bad_multi_selection_never_downloads_a_valid_prefix(shell, multi_book, invalid):
+    shell.onecmd('i 2')
+    shell.onecmd('v ' + invalid)
+    assert not shell.last_command_ok and not shell.job_store.directory.exists()
+    assert not getattr(shell.context.source, 'downloaded_urls', [])
+
+
+@pytest.mark.parametrize('change', ['name', 'url', 'group', 'removed', 'comic'])
+def test_multi_selection_checks_every_group_again_before_writing(
+    shell, multi_book, change, monkeypatch
+):
+    state, detail, action = multi_book
+    original = WorkflowSource.info
+
+    def changed(source, url):
+        comic = original(source, url)
+        if change == 'name':
+            comic.books[0].vols[2].name += '修订'
+        elif change == 'url':
+            comic.books[1].vols[0].url += '/changed'
+        elif change == 'group':
+            comic.books[1].name = '另一卷'
+        elif change == 'removed':
+            comic.books.pop()
+        else:
+            comic.name = '另一版本'
+        return comic
+
+    monkeypatch.setattr(WorkflowSource, 'info', changed)
+    shell._browser_download(action, state)
+    assert not shell.last_command_ok and not shell.job_store.directory.exists()
+    assert detail.marked_count == 4 and '目录已变更' in '\n'.join(state.report)
+
+
+def test_multi_retry_reuses_same_job_and_skips_completed_chapters(shell, multi_book, monkeypatch):
+    state, detail, action = multi_book
+    attempted = []
+
+    def download(source, path, vol_name, url, parent_progress=None):
+        attempted.append(url)
+        failed = url.endswith('/3') and attempted.count(url) == 1
+        return VolumeDownloadResult(vol_name, url, 'failed' if failed else 'downloaded')
+
+    monkeypatch.setattr(WorkflowSource, '__download_vol__', download)
+    shell._browser_download(action, state)
+    assert not shell.last_command_ok and detail.marked_count == 4
+    job_id = shell.last_download_job_id
+    assert len(attempted) == 4 and len(shell.job_store.load(job_id).remaining) == 1
+    shell.onecmd(f'retry {job_id}')
+    assert shell.last_command_ok and shell.job_store.load(job_id).state == 'completed'
+    assert len(attempted) == 5 and attempted[-1] == 'https://second.test/3'
+
+
 def test_archive_workflow_preserves_current_selection_and_supports_both_page_modes(shell):
     shell.onecmd('i https://first.test/comic')
     comic = shell.context.comic

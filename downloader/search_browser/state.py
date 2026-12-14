@@ -4,6 +4,7 @@ from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
+from downloader.download.selection import ChapterSelection, Span
 from downloader.models import Comic, SearchOutcome
 
 DETAIL_CACHE_SIZE = 20
@@ -99,7 +100,7 @@ class CatalogTarget:
 class DownloadAction:
     generation: int
     item: SearchItem
-    target: CatalogTarget | None = None
+    target: CatalogTarget | ChapterSelection | None = None
 
     def matches(self, generation: int, comics: list[Comic]) -> bool:
         if generation != self.generation or not 0 <= self.item.index < len(comics):
@@ -128,6 +129,32 @@ class Detail:
     collapsed_groups: frozenset[int] = frozenset()
     visible_rows: tuple[int, ...] | None = None
     logical_row: int | None = None
+    marked: dict[int, set[int]] = field(default_factory=dict)
+
+    @property
+    def marked_count(self) -> int:
+        return sum(map(len, self.marked.values()))
+
+    def toggle_mark(self, target: CatalogTarget) -> None:
+        """Complete a partial selection, or unmark a fully selected span."""
+        start = target.chapter or 1
+        numbers = range(start, start + len(target.chapters))
+        marked = self.marked.setdefault(target.group, set())
+        if marked.issuperset(numbers):
+            marked.difference_update(numbers)
+        else:
+            marked.update(numbers)
+        if not marked:
+            del self.marked[target.group]
+        self.range_start = None
+
+    def selection(self) -> ChapterSelection:
+        if self.comic is None:
+            raise ValueError('请先按 Enter 加载详情。')
+        return ChapterSelection.from_comic(
+            self.comic,
+            (Span(g, n, n) for g, numbers in self.marked.items() for n in numbers),
+        )
 
     def fold_groups(self, groups: set[int], *, collapsed: bool) -> None:
         """Hide chapter rows only; canonical catalog rows and download indices never change."""

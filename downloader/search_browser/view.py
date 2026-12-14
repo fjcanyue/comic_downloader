@@ -5,6 +5,7 @@ import re
 import sys
 from bisect import bisect_left, bisect_right
 from queue import Empty
+from typing import Literal
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.filters import Condition
@@ -28,6 +29,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Button, Frame, TextArea
 
+from downloader.download.selection import ChapterSelection
 from downloader.search_browser.controls import LinesControl, ResultsControl
 from downloader.search_browser.loader import PreviewWorker
 from downloader.search_browser.state import (
@@ -71,7 +73,7 @@ class SearchBrowser:
         self.edit_mode = 'filter'
         self.confirmation: DownloadAction | None = None
         self.confirm_lines: list[str] = []
-        self.confirm_row = 0
+        self._confirm_row: int | None = 0
         self.confirm_return_focus = 'results'
         self.closing = False
         self.interrupted = False
@@ -90,6 +92,7 @@ class SearchBrowser:
             highlight=lambda: self.state.focus == 'details' and not self.state.show_report,
             on_reflow=self._set_detail_row,
             row_style=self._range_row_style,
+            row_marker=self._row_marker,
             visible_rows=self._detail_visible_rows,
             line_text=self._detail_line_text,
             anchor=self._detail_anchor,
@@ -129,11 +132,7 @@ class SearchBrowser:
             lambda: self.confirm_lines, lambda: self.confirm_row, focusable=False
         )
         self.dialog = Frame(
-            title=lambda: (
-                '下载所选卷 / 话？'
-                if self.confirmation and self.confirmation.target
-                else '下载整本漫画？'
-            ),
+            title=self._dialog_title,
             body=HSplit(
                 [
                     Window(
@@ -206,6 +205,7 @@ class SearchBrowser:
                     'selected': 'bg:#008787 #ffffff bold',
                     'range': 'bg:#005f5f #ffffff',
                     'match': 'bg:#5f5f00 #ffffff',
+                    'marked': '#5fd7af bold',
                     'header': 'bg:#005f5f #ffffff',
                     'footer': 'bg:#303030 #ffffff',
                     'frame.label': '#00afaf bold',
@@ -250,9 +250,25 @@ class SearchBrowser:
             return f'{title} · 选中分页来源后按 m'
         return title
 
+    @property
+    def confirm_row(self) -> int:
+        # End may arrive before the first dialog render. Follow the actual wrapped
+        # bottom as the dialog is laid out or resized, until the user scrolls.
+        if self._confirm_row is None:
+            return max(0, len(self.confirm_control.wrapped_lines) - 1)
+        return self._confirm_row
+
+    def _dialog_title(self) -> str:
+        target = self.confirmation.target if self.confirmation else None
+        if isinstance(target, ChapterSelection):
+            return f'下载勾选的 {len(target.chapters)} 话？'
+        return '下载所选卷 / 话？' if target else '下载整本漫画？'
+
     def _detail_title(self) -> str:
         title = '下载摘要' if self.state.show_report else '漫画详情'
         detail = self._current_detail()
+        if detail and detail.marked and not self.state.show_report:
+            title += f' · 已选 {detail.marked_count} 话'
         if detail and detail.collapsed_groups and not self.state.show_report:
             title += f' · {len(detail.collapsed_groups)} 卷已收起'
         return ('> ' if self.state.focus == 'details' else '') + title
@@ -270,7 +286,7 @@ class SearchBrowser:
         if self.closing:
             return '正在等待当前详情请求结束并关闭浏览器，请稍候…'
         if self.confirmation is not None:
-            return '↑↓ / PgUp PgDn 滚动说明 · Tab/←→ 选择按钮\nEnter 执行当前按钮 · Esc 取消下载'
+            return '↑↓ / PgUp PgDn 滚动 · Home/End 首尾\nTab/←→ 选按钮 · Enter 执行 · Esc 取消下载'
         if self.editing:
             return {
                 'find': '卷名/话名，多词全部匹配；留空清除\nEnter 定位 · Esc 取消',
@@ -287,9 +303,9 @@ class SearchBrowser:
             return f'{jump_hint}窗口较小：Tab 切换单面板 · Enter 详情 · Esc 返回；放大可分栏/下载'
         if self.state.focus == 'details' and not self.state.show_report:
             return (
-                'f 查话 · n/N 切换 · g 跳转 · v 下载\n←/→ 收展卷 · z/Z 全部收展\n空格 起点 · Tab 切区 · Esc/q 返回'
+                'f 查话 · n/N 切换 · g 跳转 · v 下载当前\n←/→ 收展 · z/Z 全部 · 空格 起点 · Tab 切区\nx 勾选 · b 下载勾选 · X 清空 · Esc 返回'
                 if size.columns < COMPACT_COLUMNS
-                else '↑↓/翻页 移动 · ←/→ 收展卷 · z/Z 全部收展\nf 查话 · n/N 下/上项 · g 跳转 · 空格 起点 · v 下载\nTab 切区 · r 刷新 · Esc/q 返回'
+                else '↑↓/翻页 移动 · ←/→ 收展卷 · z/Z 全部收展 · f 查话 · n/N 下/上项 · g 跳转\n空格 起点 · v 下载当前 · x 勾选/取消卷、话或范围 · b 下载勾选 · X 清空\nTab 切区 · r 刷新 · l 摘要 · Esc/q 返回'
             )
         navigation = (
             '↑↓ 选择 · Enter 详情 · d 整本\n/ 筛选 · Tab 切区 · l 摘要 · Esc/q 返回'
@@ -326,8 +342,20 @@ class SearchBrowser:
             if not detail.comic.books[position[0] - 1].vols:
                 return line
             marker = '已收起 · → 展开' if position[0] in detail.collapsed_groups else '← 收起'
-            return f'{line} · {marker}'
+            return f'  {line} · {marker}'
         return line
+
+    def _row_marker(self, row: int) -> str:
+        detail = self._current_detail()
+        if not detail or not detail.comic or self.state.show_report or row not in detail.targets:
+            return ''
+        group, chapter = detail.targets[row]
+        marked = detail.marked.get(group)
+        if not marked:
+            return ''
+        if chapter is None:
+            return '* ' if len(marked) == len(detail.comic.books[group - 1].vols) else '- '
+        return '* ' if chapter in marked else ''
 
     def _fold_groups(self, *, collapsed: bool, all_groups: bool = False) -> None:
         detail = self._current_detail()
@@ -375,6 +403,8 @@ class SearchBrowser:
         return ''
 
     def _message(self) -> str:
+        if self.confirmation and isinstance(self.confirmation.target, ChapterSelection):
+            return '仅下载清单中的章节，取消后保留勾选。'
         if self.state.message:
             return plain(self.state.message)
         detail = self._current_detail()
@@ -547,7 +577,7 @@ class SearchBrowser:
         else:
             self._scroll_detail(amount)
             detail = self._current_detail()
-            if detail and detail.range_start and not self.state.show_report:
+            if detail and (detail.range_start or detail.marked) and not self.state.show_report:
                 self.state.message = ''
 
     def _load_detail(self, *, refresh: bool = False) -> None:
@@ -567,14 +597,39 @@ class SearchBrowser:
             )
             return
         self.tokens[item.key] = self.worker.submit(item)
-        if cached and cached.range_start:
+        if cached and cached.marked:
+            self.state.message = '正在刷新目录，已清除勾选和范围起点。'
+        elif cached and cached.range_start:
             self.state.message = '目录已刷新，范围起点已清除，请重新选择。'
         self.state.remember(
             item, Detail([plain(item.name), f'来源：{plain(item.source)}', '正在获取详情…'])
         )
         self.detail.vertical_scroll = 0
 
-    def _open_download(self, *, selected: bool = False) -> None:
+    def _mark_chapters(self, *, clear: bool) -> None:
+        detail = self._current_detail()
+        if (
+            self.state.focus != 'details'
+            or self.state.show_report
+            or not detail
+            or not detail.comic
+        ):
+            self.state.message = '请先按 Enter 加载详情，再按 Tab 切入详情区勾选。'
+            return
+        if clear:
+            detail.marked.clear()
+            self.state.message = '已清空本书勾选。'
+            return
+        target = self._selected_target()
+        if target is not None:
+            detail.toggle_mark(target)
+            self.state.message = (
+                f'已选 {detail.marked_count} 话 · * 已选 · - 部分选中 · b 核对'
+                if detail.marked
+                else '已取消全部勾选。'
+            )
+
+    def _open_download(self, mode: Literal['book', 'current', 'marked'] = 'book') -> None:
         size = self.app.output.get_size()
         if size.columns < MIN_COLUMNS or size.rows < MIN_ROWS:
             self.state.message = '请放大到至少 48 列、18 行，或退出后使用 i/d/v 文本命令。'
@@ -583,42 +638,78 @@ class SearchBrowser:
         if action is None:
             self.state.message = '请先选择来源和地址有效的漫画。'
             return
-        if selected:
+        if mode == 'marked':
+            detail = self._current_detail()
+            if not detail or self.state.focus != 'details' or self.state.show_report:
+                self.state.message = '请在详情区按 x 勾选，再按 b 核对。'
+                return
+            if detail.range_start:
+                self.state.message = '请先按 x 勾选范围，或按空格清除起点。'
+                return
+            try:
+                action = DownloadAction(action.generation, action.item, detail.selection())
+            except ValueError as exc:
+                self.state.message = str(exc)
+                return
+        elif mode == 'current':
             target = self._selected_target()
             if target is None:
                 return
             action = DownloadAction(action.generation, action.item, target)
-        item = action.item
         self.confirmation = action
         self.confirm_return_focus = self.state.focus
-        self.confirm_row = 0
-        self.confirm_lines = [
-            f'漫画：{plain(item.name)}',
-            f'来源：{plain(self.state.source_names.get(item.source, item.source))}（{plain(item.source)}）',
-            f'原序号：{item.index + 1}',
-            f'URL：{plain(item.url)}',
-            f'保存到：{plain(self.output_path)}',
-            f'范围：{action.target.description}'
-            if action.target
-            else '范围：所有分组中的全部可解析章节',
-            f'文件策略：{"覆盖已有文件" if self.overwrite else "校验并复用已有文件"}',
-        ]
+        self._confirm_row = 0
+        self.confirm_lines = self._confirmation_lines(action)
+        self.app.layout.focus(self.cancel_button)
+
+    def _confirmation_lines(self, action: DownloadAction) -> list[str]:
+        item = action.item
         cached = self.state.details.get(item.key)
-        if action.target:
-            self.confirm_lines.append(f'等同命令：v {action.target.arguments}')
-            self.confirm_lines.append(
-                '确认后重新获取目录并核对所选卷 / 话；目录变动时取消本次下载。'
+        policy = f'文件策略：{"覆盖已有文件" if self.overwrite else "校验并复用已有文件"}'
+        path = f'保存到：{plain(self.output_path)}'
+        source = f'来源：{plain(self.state.source_names.get(item.source, item.source))}（{plain(item.source)}）'
+        if isinstance(action.target, ChapterSelection):
+            selection = action.target
+            lines = [
+                f'漫画：{plain(selection.comic_name or item.name)}',
+                f'{selection.description} · 合并为一个任务',
+                source,
+                policy,
+                path,
+            ]
+            lines.extend(
+                f'[{c.group}] {plain(c.book_name)} · {c.number}  {plain(c.name)}'
+                for c in selection.chapters
             )
+            lines.append(f'URL：{plain(item.url)}')
+        else:
+            lines = [
+                f'漫画：{plain(item.name)}',
+                source,
+                f'原序号：{item.index + 1}',
+                f'URL：{plain(item.url)}',
+                path,
+                f'范围：{action.target.description}'
+                if action.target
+                else '范围：所有分组中的全部可解析章节',
+                policy,
+            ]
+            if cached and cached.marked:
+                scope = '当前卷、话或范围' if action.target else '整本漫画'
+                lines.insert(0, f'本次下载{scope}。仅下载勾选项请取消后按 b。')
+        if action.target:
+            lines.append(f'等同命令：v {action.target.arguments}')
+            lines.append('确认后重新获取目录并核对所选卷 / 话；目录变动时取消本次下载。')
         if cached and cached.comic:
             comic = cached.comic
-            self.confirm_lines.append(
+            lines.append(
                 f'目录预览：{len(comic.books)} 个分组，{sum(len(b.vols) for b in comic.books)} 话；下载时重新获取。'
             )
-            self.confirm_lines.extend(f'解析提示：{plain(note)}' for note in comic.parse_warnings)
+            lines.extend(f'解析提示：{plain(note)}' for note in comic.parse_warnings)
         else:
-            self.confirm_lines.append('确认后获取目录；无需先查看详情。')
-        self.confirm_lines.append('↑↓ / PgUp PgDn 查看完整说明；Tab 或左右键选择按钮。')
-        self.app.layout.focus(self.cancel_button)
+            lines.append('确认后获取目录；无需先查看详情。')
+        lines.append('↑↓ / PgUp PgDn 查看完整说明；Tab 或左右键选择按钮。')
+        return lines
 
     def _selected_target(self) -> CatalogTarget | None:
         item = self.state.current
@@ -746,11 +837,20 @@ class SearchBrowser:
 
         @keys.add('v', filter=normal)
         def download_selection(event: KeyPressEvent) -> None:
-            self._open_download(selected=True)
+            self._open_download('current')
 
         @keys.add(' ', filter=normal)
         def mark_range(event: KeyPressEvent) -> None:
             self._mark_range()
+
+        @keys.add('x', filter=normal)
+        @keys.add('X', filter=normal)
+        def mark_chapters(event: KeyPressEvent) -> None:
+            self._mark_chapters(clear=event.key_sequence[0].key == 'X')
+
+        @keys.add('b', filter=normal)
+        def download_marked(event: KeyPressEvent) -> None:
+            self._open_download('marked')
 
         @keys.add('tab', filter=normal)
         @keys.add('s-tab', filter=normal)
@@ -815,14 +915,18 @@ class SearchBrowser:
         @keys.add('down', filter=modal)
         @keys.add('pageup', filter=modal)
         @keys.add('pagedown', filter=modal)
+        @keys.add('home', filter=modal)
+        @keys.add('end', filter=modal)
         def scroll_confirmation(event: KeyPressEvent) -> None:
             key = event.key_sequence[0].key
+            if key in {'home', 'end'}:
+                self._confirm_row = 0 if key == 'home' else None
+                return
             amount = 5 if key in {'pageup', 'pagedown'} else 1
             if key in {'up', 'pageup'}:
                 amount = -amount
-            self.confirm_row = min(
-                max(0, self.confirm_row + amount), len(self.confirm_control.wrapped()) - 1
-            )
+            last = len(self.confirm_control.wrapped()) - 1
+            self._confirm_row = min(max(0, self.confirm_row + amount), last)
 
         @keys.add('tab', filter=modal)
         @keys.add('s-tab', filter=modal)

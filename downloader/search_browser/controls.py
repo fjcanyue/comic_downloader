@@ -52,6 +52,7 @@ class LinesControl(UIControl):
         highlight: Callable[[], bool] | None = None,
         on_reflow: Callable[[int], None] | None = None,
         row_style: Callable[[int], str] | None = None,
+        row_marker: Callable[[int], str] | None = None,
         visible_rows: Callable[[], tuple[int, ...] | None] | None = None,
         line_text: Callable[[int, str], str] | None = None,
         anchor: Callable[[], int | None] | None = None,
@@ -66,6 +67,7 @@ class LinesControl(UIControl):
         self.highlight = highlight
         self.on_reflow = on_reflow
         self.row_style = row_style
+        self.row_marker = row_marker
         self.visible_rows = visible_rows
         self.visible_source_rows: tuple[int, ...] | None = None
         self.line_text = line_text
@@ -114,19 +116,24 @@ class LinesControl(UIControl):
     def create_content(self, width: int, height: int) -> UIContent:
         lines = self.wrapped(width)
         row = min(max(0, self.row()), len(lines) - 1)
+
+        def render_line(index: int) -> StyleAndTextTuples:
+            source = self.source_rows[index]
+            style = self.row_style(source) if self.row_style else ''
+            if self.highlight and self.highlight() and source == self.source_rows[row]:
+                style = 'class:selected'
+            text = lines[index]
+            # Replace reserved indentation on the first visual line only. Marking one
+            # chapter should never rewrap a long catalog or move the cursor.
+            if self.row_marker and (index == 0 or source != self.source_rows[index - 1]):
+                marker = self.row_marker(source)
+                if marker:
+                    text = marker + text[len(marker) :]
+                    style = style or 'class:marked'
+            return [(style, text)]
+
         return UIContent(
-            get_line=lambda index: [
-                (
-                    'class:selected'
-                    if self.highlight
-                    and self.highlight()
-                    and self.source_rows[index] == self.source_rows[row]
-                    else self.row_style(self.source_rows[index])
-                    if self.row_style
-                    else '',
-                    lines[index],
-                )
-            ],
+            get_line=render_line,
             line_count=len(lines),
             cursor_position=Point(0, row),
             show_cursor=False,

@@ -12,6 +12,7 @@ os.environ['SE_AVOID_STATS'] = 'true'
 from downloader import agent_cli
 from downloader.download.job_archive import parse_archive_query
 from downloader.download.job_browser import parse_task_query
+from downloader.download.selection import parse_selection
 from downloader.runtime_config import RuntimeConfig
 from downloader.shell import Shell
 from downloader.sources import validate_runtime_config_sources
@@ -28,6 +29,7 @@ USAGE = """用法:
   comic_downloader [下载路径] info <漫画URL>
   comic_downloader [下载路径] download <漫画URL>
   comic_downloader [下载路径] download_vols <漫画URL> <章节序号> [起始序号] [截止序号]
+  comic_downloader [下载路径] download_vols <漫画URL> 1:2,4-6 2:1
   comic_downloader [下载路径] tasks [状态] [页码]
   comic_downloader [下载路径] tasks [状态] [页码] find <关键词>
 comic_downloader [下载路径] tasks <任务ID> [状态] [页码] [find <关键词>]
@@ -57,6 +59,8 @@ comic_downloader [下载路径] archive show <任务ID> [页码] [find <关键�
 直接子命令使用完整 URL；搜索结果序号仅在交互式 shell 内有效。
 交互式搜索后可 ↑↓ 选择，Enter 同屏详情，d 整本下载；Tab 切入详情后 v 下载所选卷/话，均需确认。
 详情区空格标记起点，移动到同卷终点后 v 下载连续多话；再按空格清除起点。
+详情区 x 勾选或取消单话、范围或整卷，b 核对并下载勾选项，X 清空勾选。
+多选示例 v 1:2,4-6 2:1 下载第 1 卷第 2、4 到 6 话和第 2 卷第 1 话。
 详情区 f 查找卷名/话名，n/N 循环匹配，g 输入卷序号和话序号跳转（如 1 80）；/ 筛选漫画。
 详情区 ←/→ 收起/展开当前卷，z/Z 全部收起/展开；查找或跳转自动展开命中卷，保留原序号。
 browse 重新打开，Esc 返回命令行。
@@ -291,6 +295,12 @@ def _validate_command(subcommand: str | None, args: list[str]) -> None:
 
 
 def _validate_volume_args(args: list[str]) -> None:
+    if any(':' in value for value in args[1:]):
+        try:
+            parse_selection(args[1:])
+        except ValueError as exc:
+            raise CommandUsageError(str(exc)) from exc
+        return
     if not 2 <= len(args) <= 4:  # noqa: PLR2004 - URL plus group and optional range
         raise CommandUsageError('download_vols 需要 URL、分组序号，以及可选的截止或起始/截止序号。')
     try:

@@ -31,6 +31,7 @@ from downloader.download.job_browser import (
 )
 from downloader.download.job_store import JobStore
 from downloader.download.jobs import DownloadJob, JobVolume, run_download_job
+from downloader.download.selection import ChapterSelection, parse_selection
 from downloader.download.tasks import DownloadTask, DownloadTaskStore, DownloadTaskStoreError
 from downloader.models import (
     DownloadSummary,
@@ -1748,7 +1749,7 @@ class Shell(cmd.Cmd):
         )
 
     def do_browse(self, arg):
-        """browse：重新打开最近搜索的键盘浏览界面。↑↓ 选择，Enter 同屏详情。结果区 m 加载标题所示来源的下一页，j 跳到首条匹配的新增结果。d 确认整本下载，Tab 切区后 v 确认所选卷/话下载；空格标记范围起点，移动到同卷终点后 v 下载连续多话，再按空格清除。详情区 f 按卷名/话名查找，n/N 循环匹配，g 输入卷序号和话序号跳转（如 1 80）；定位保留范围起点。/ 筛选漫画，l 下载摘要，Esc/q 返回。非终端或 --plain 下使用 i/d/v 文本命令。"""
+        """browse：重新打开最近搜索的键盘浏览界面。↑↓ 选择，Enter 同屏详情。结果区 m 加载标题所示来源的下一页，j 跳到首条匹配的新增结果。d 确认整本下载，Tab 切区后 v 确认所选卷/话下载；空格标记范围起点，移动到同卷终点后 v 下载连续多话，再按空格清除。x 勾选或取消卷/话/范围，b 核对并下载勾选项，X 清空勾选。详情区 f 按卷名/话名查找，n/N 循环匹配，g 输入卷序号和话序号跳转（如 1 80）；定位保留范围起点。/ 筛选漫画，l 下载摘要，Esc/q 返回。非终端或 --plain 下使用 i/d/v 文本命令。"""
         if arg.strip():
             self.presenter.warn('browse 不接受参数；请先使用 s <关键词> 搜索。')
             self.last_command_ok = False
@@ -1828,6 +1829,11 @@ class Shell(cmd.Cmd):
                 elif not action.target.matches(self.context.comic):
                     self.last_command_ok = False
                     failure = '目录已变更，已取消下载；请按 r 刷新详情并重新选择卷 / 话。'
+                elif isinstance(action.target, ChapterSelection):
+                    self._download_selection(action.target)
+                    detail = state.details.get(action.item.key)
+                    if self.last_command_ok and detail:
+                        detail.marked.clear()
                 else:
                     self.do_v(action.target.arguments)
         except Exception as exc:
@@ -1866,10 +1872,14 @@ class Shell(cmd.Cmd):
             state.report.append(
                 f'共 {summary.total_volumes} 话 · 已下载 {summary.downloaded} · 已复用 {summary.skipped} · 失败 {summary.failed} · 部分失败 {summary.partial}'
             )
-            state.report.extend(
-                f'{plain(volume.name)}：{volume.status} {plain(volume.message)}'
-                for volume in summary.volume_results
-            )
+            for index, volume in enumerate(summary.volume_results):
+                prefix = ''
+                if isinstance(action.target, ChapterSelection):
+                    chapter = action.target.chapters[index]
+                    prefix = f'[{chapter.group}] {plain(chapter.book_name)} · {chapter.number}  '
+                state.report.append(
+                    f'{prefix}{plain(volume.name)}：{volume.status} {plain(volume.message)}'
+                )
         elif not failure:
             state.report.append('未取得下载汇总，请退出浏览查看终端提示或检查任务记录。')
         state.report_row = 0
@@ -1946,7 +1956,7 @@ class Shell(cmd.Cmd):
         return self.presenter.chapter_table(book_index, book)
 
     def do_v(self, arg):
-        """v <分组> [截止] 或 v <分组> <起始> <截止>：序号从 1 开始，含截止话。例如 v 1 5 10。不填范围则下载该分组全部话。"""
+        """v <分组> [截止] 或 v <分组> <起始> <截止>：序号从 1 开始，含截止话。例如 v 1 5 10。不填范围则下载该分组全部话。多选用 v 1:2,4-6 2:1，按原序号去重后合并为一个任务。"""
         self.last_command_ok = False
         if not self.context.source:
             self.presenter.warn('请您先选择动漫下载网站源！')
@@ -1959,6 +1969,14 @@ class Shell(cmd.Cmd):
             return
 
         args = arg.split()
+        if ':' in arg:
+            try:
+                selection = ChapterSelection.from_comic(self.context.comic, parse_selection(args))
+            except ValueError as exc:
+                self.presenter.warn(str(exc))
+            else:
+                self._download_selection(selection)
+            return
         try:
             book_index = parse_1_based_index(args[0], len(self.context.comic.books), '动漫章节')
             book = self.context.comic.books[book_index]
@@ -1974,6 +1992,14 @@ class Shell(cmd.Cmd):
             self.context.comic,
             [JobVolume(book.name or '默认章节', vol.name, vol.url) for vol in vols],
         )
+        if summary is not None:
+            self.__print_download_summary(summary)
+
+    def _download_selection(self, selection: ChapterSelection) -> None:
+        self.last_command_ok = False
+        if self.context.comic is None:
+            return
+        summary = self._start_job(self.context.comic, selection.job_volumes())
         if summary is not None:
             self.__print_download_summary(summary)
 

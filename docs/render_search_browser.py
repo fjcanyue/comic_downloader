@@ -48,6 +48,7 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
     chapter_range: bool = False,
     catalog_find: str = '',
     folded: bool = False,
+    multi: bool = False,
 ) -> None:
     items = tuple(
         SearchItem(i, 'demo', f'https://example.test/comic/{i}', name, '演示作者')
@@ -66,7 +67,7 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
         ComicVolume(f'第 {i + 1} 话 · 新的旅程', f'https://example.test/v/{i}') for i in range(50)
     ]
     comic.books = [book]
-    if folded:
+    if folded or multi:
         for group, (title, count) in enumerate(
             [('番外 · 故乡来信', 8), ('特别篇', 3), ('待更新卷', 0)], 2
         ):
@@ -90,6 +91,10 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
         task = asyncio.create_task(browser.app.run_async(pre_run=browser.start))
         try:
             await asyncio.sleep(0.15)
+            if multi:
+                browser._focus('details')
+                pipe.send_text('g1 2\r g1 5\rxg1 8\rxzg2 2\rx')
+                await asyncio.sleep(0.2)
             if folded:
                 browser._focus('details')
                 pipe.send_text('z')
@@ -119,7 +124,7 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
                 browser.app.invalidate()
                 await asyncio.sleep(0.15)
             if confirmation:
-                pipe.send_text('v' if chapter or folded else 'd')
+                pipe.send_text('b' if multi else 'v' if chapter or folded else 'd')
                 await asyncio.sleep(0.15)
             screen = browser.app.renderer.last_rendered_screen
             if screen is None:
@@ -151,6 +156,9 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
                 _environ={},
             )
             console.print(text, end='', soft_wrap=True)
+            if multi:
+                print(text.plain)
+                return
             suffix = screen_suffix(width, confirmation, chapter, chapter_range, catalog_find)
             if folded:
                 suffix = f'fold-{width}' + ('-confirm' if confirmation else '')
@@ -165,6 +173,11 @@ async def render(  # noqa: PLR0912, PLR0913, PLR0915 - render and export one com
 
 
 async def main() -> None:
+    if '--multi' in sys.argv:
+        for width in (48, 80, 120):
+            await render(width, multi=True)
+        await render(48, multi=True, confirmation=True)
+        return
     if '--fold' in sys.argv:
         for width in (48, 80, 120):
             await render(width, folded=True)

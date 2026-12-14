@@ -986,6 +986,106 @@ def test_jump_can_correct_invalid_input_and_find_typing_does_not_run_commands():
     asyncio.run(exercise(scenario, state=state))
 
 
+@pytest.mark.parametrize('width', [48, 80, 120])
+def test_marked_ranges_survive_folding_resize_and_confirmation_cancel(width):
+    state, detail = folded_catalog()
+    output = ScreenOutput(width, 30)
+
+    async def scenario(browser, pipe, run):
+        pipe.send_text('g1 5\r g1 3\rxg1 1\rxzg2 2\rx')
+        await until(lambda: detail.marked_count == 5)
+        assert detail.range_start is None and detail.collapsed_groups == {1}
+        assert '已选 5 话' in browser._detail_title() and 'b 下载勾选' in browser._footer()
+        assert detail.marked == {1: {1, 3, 4, 5}, 2: {2}}
+        output.size = Size(rows=30, columns=120 if width == 48 else 48)
+        browser.app.invalidate()
+        await asyncio.sleep(0.1)
+        control = browser.detail_control
+        content = control.create_content(control.width, 30)
+        header = next(row for row, value in detail.targets.items() if value == (1, None))
+        assert content.get_line(control.source_rows.index(header))[0][1].startswith('- [1]')
+        assert content.get_line(detail.row)[0][1].startswith('* 2 ')
+        pipe.send_text('b')
+        await until(lambda: browser.confirmation is not None)
+        frozen = browser.confirmation
+        assert '5 话' in browser._dialog_title()
+        assert frozen.target.arguments == '1:1,3-5 2:2'
+        assert '[2] 番外 · 2  相同标题' in browser.confirm_lines
+        assert '等同命令：v 1:1,3-5 2:2' in browser.confirm_lines
+        assert browser.app.layout.has_focus(browser.cancel_button)
+        pipe.send_text('\x1b[F')
+        await until(lambda: browser.confirm_row == len(browser.confirm_control.wrapped()) - 1)
+        output.size = Size(rows=30, columns=48 if width == 48 else 120)
+        browser.app.invalidate()
+        await asyncio.sleep(0.1)
+        assert browser.confirm_row == len(browser.confirm_control.wrapped()) - 1
+        pipe.send_text('\x1b[H')
+        await until(lambda: browser.confirm_row == 0)
+        pipe.send_text('xXb\r')
+        await until(lambda: browser.confirmation is None)
+        assert detail.marked_count == 5 and not run.done()
+        pipe.send_text('b\t\r')
+        assert await asyncio.wait_for(run, 3) == frozen
+        assert browser.worker.thread is None
+
+    asyncio.run(exercise(scenario, state=state, output=output))
+
+
+def test_partial_group_toggle_clear_and_conflicting_names():
+    state, detail = folded_catalog()
+
+    async def scenario(browser, pipe, run):
+        pipe.send_text('b')
+        await until(lambda: '还没有勾选' in state.message)
+        assert browser.confirmation is None
+        pipe.send_text('g1 3\rx\x1b[Dx')
+        await until(lambda: detail.marked_count == 100)
+        assert browser._row_marker(browser.detail_control.source_row()) == '* '
+        pipe.send_text('x')
+        await until(lambda: not detail.marked)
+        pipe.send_text('g2 1\r g2 2\rxb')
+        await until(lambda: '保存路径冲突' in state.message)
+        assert detail.marked_count == 2 and browser.confirmation is None
+        pipe.send_text('X')
+        await until(lambda: not detail.marked)
+        pipe.send_text('q')
+        assert await asyncio.wait_for(run, 3) is None
+
+    asyncio.run(exercise(scenario, state=state))
+
+
+def test_marks_isolated_by_item_input_mode_and_refresh():
+    state, detail = folded_catalog()
+    other = Detail.from_comic(state.items[1], comic_detail())
+    state.remember(state.items[1], other)
+
+    async def scenario(browser, pipe, run):
+        pipe.send_text('g1 5\rx b')
+        await until(lambda: '清除起点' in state.message)
+        assert browser.confirmation is None
+        pipe.send_text(' fxXb')
+        await until(lambda: browser.catalog_input.text == 'xXb')
+        assert detail.marked_count == 1 and browser.confirmation is None
+        pipe.send_text('\x1b')
+        await until(lambda: not browser.editing)
+        pipe.send_text('\t\x1b[B\tb')
+        await until(lambda: '还没有勾选' in state.message)
+        assert not other.marked and detail.marked_count == 1
+        pipe.send_text('\t\x1b[A\tv')
+        await until(lambda: browser.confirmation is not None)
+        assert browser.confirmation.target.arguments == '1 5 5'
+        assert '仅下载勾选项' in browser.confirm_lines[0]
+        pipe.send_text('\rr')
+        await until(
+            lambda: browser._current_detail() is not detail and browser._current_detail().comic
+        )
+        assert not browser._current_detail().marked
+        pipe.send_text('q')
+        assert await asyncio.wait_for(run, 3) is None
+
+    asyncio.run(exercise(scenario, state=state))
+
+
 def folded_catalog():
     comic = comic_detail()
     extra, empty = ComicBook(), ComicBook()
