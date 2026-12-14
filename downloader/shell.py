@@ -72,6 +72,19 @@ FULL_VOLUME_ARG_COUNT = 1
 VOLUME_TO_ARG_COUNT = 2
 VOLUME_RANGE_ARG_COUNT = 3
 MIN_JOB_ID_PREFIX_LENGTH = 4
+SEARCH_HTTP_TIMEOUT_SECONDS = 12.0
+SEARCH_BROWSER_WAIT_SECONDS = 15.0
+SEARCH_SOURCE_TIMEOUT_SECONDS = 15.0
+SEARCH_DRIVER_SOURCE_TIMEOUT_SECONDS = 35.0
+SEARCH_POLL_INTERVAL_SECONDS = 0.2
+TIMEOUT_ROUNDING_TOLERANCE = 1e-6
+
+
+class _SearchDriverPresenter:
+    """Route search worker driver messages to logs instead of Rich's live status."""
+
+    def print(self, message: Any = '', style: str | None = None) -> None:
+        logger.info(str(message))
 
 
 def url_belongs_to_source(url: str, base_url: str) -> bool:
@@ -153,26 +166,71 @@ class SearchTask:
     uses_driver: bool
     display_name: str
     unavailable_reason: str | None = None
+    timeout_seconds: float | None = None
+    cancel_event: threading.Event | None = None
 
 
 class SearchUnavailableError(RuntimeError):
     pass
 
 
-def _execute_search_task(
-    task: SearchTask, keyword: str, per_source_limit: int | None, driver_lock: threading.Lock | None
+def _format_timeout_seconds(seconds: float) -> str:
+    rounded = round(seconds)
+    if seconds >= 1 and abs(seconds - rounded) < TIMEOUT_ROUNDING_TOLERANCE:
+        return f'{rounded}s'
+    return f'{seconds:.1f}s'
+
+
+def _search_timeout_outcome(task: SearchTask, limit: float, elapsed: float) -> SearchOutcome:
+    return SearchOutcome(
+        task.source_name,
+        [],
+        f'搜索超时（超过 {_format_timeout_seconds(limit)}，已跳过该源）',
+        elapsed,
+    )
+
+
+def _record_task_start(
+    source_name: str,
+    started_at: dict[str, float] | None,
+    started_lock: threading.Lock | None,
+) -> float:
+    now = time.perf_counter()
+    if started_at is not None:
+        if started_lock is not None:
+            with started_lock:
+                started_at[source_name] = now
+        else:
+            started_at[source_name] = now
+    return now
+
+
+def _execute_search_task(  # noqa: PLR0913 - optional timing hooks for timeout tracking
+    task: SearchTask,
+    keyword: str,
+    per_source_limit: int | None,
+    driver_lock: threading.Lock | None,
+    *,
+    started_at: dict[str, float] | None = None,
+    started_lock: threading.Lock | None = None,
 ) -> SearchOutcome:
     start = time.perf_counter()
     if task.unavailable_reason:
         return SearchOutcome(task.source_name, [], task.unavailable_reason, 0, skipped=True)
+    if task.cancel_event is not None and task.cancel_event.is_set():
+        return SearchOutcome(task.source_name, [], '搜索已取消', 0)
     try:
         # Selenium driver 不是线程安全的，访问时强制串行化
         if task.uses_driver:
             if driver_lock is None:
                 raise RuntimeError('浏览器驱动锁未初始化')
             with driver_lock:
+                if task.cancel_event is not None and task.cancel_event.is_set():
+                    return SearchOutcome(task.source_name, [], '搜索已取消', 0)
+                start = _record_task_start(task.source_name, started_at, started_lock)
                 results = task.search_func(keyword)
         else:
+            start = _record_task_start(task.source_name, started_at, started_lock)
             results = task.search_func(keyword)
 
         response = (
@@ -220,6 +278,78 @@ def _run_search_serial(
     return outcomes
 
 
+def _next_search_wait_timeout(  # noqa: PLR0913 - timeout calculation inputs
+    pending: set[concurrent.futures.Future[SearchOutcome]],
+    future_to_task: dict[concurrent.futures.Future[SearchOutcome], SearchTask],
+    started_at: dict[str, float],
+    started_lock: threading.Lock,
+    batch_start: float,
+    timeout_seconds: float | None,
+    poll: float,
+    *,
+    has_tick: bool,
+) -> float | None:
+    now = time.perf_counter()
+    remaining_candidates: list[float] = []
+    if timeout_seconds is not None:
+        remaining_candidates.append(max(0.0, batch_start + timeout_seconds - now))
+
+    with started_lock:
+        started_snapshot = dict(started_at)
+
+    has_task_timeout = False
+    for future in pending:
+        task = future_to_task[future]
+        if task.timeout_seconds is None:
+            continue
+        has_task_timeout = True
+        task_start = started_snapshot.get(task.source_name)
+        if task_start is not None:
+            remaining_candidates.append(max(0.0, task_start + task.timeout_seconds - now))
+
+    if not remaining_candidates and not has_task_timeout and not has_tick:
+        return None
+    if remaining_candidates:
+        return min(poll, *remaining_candidates)
+    return poll
+
+
+def _collect_expired_search_futures(  # noqa: PLR0913 - expiry evaluation inputs
+    pending: set[concurrent.futures.Future[SearchOutcome]],
+    future_to_task: dict[concurrent.futures.Future[SearchOutcome], SearchTask],
+    started_at: dict[str, float],
+    started_lock: threading.Lock,
+    batch_start: float,
+    timeout_seconds: float | None,
+    now: float,
+) -> list[tuple[concurrent.futures.Future[SearchOutcome], float, float]]:
+    with started_lock:
+        started_snapshot = dict(started_at)
+
+    expired: list[tuple[concurrent.futures.Future[SearchOutcome], float, float]] = []
+    overall_elapsed = now - batch_start
+    overall_expired = timeout_seconds is not None and overall_elapsed >= timeout_seconds
+
+    for future in list(pending):
+        task = future_to_task[future]
+        task_start = started_snapshot.get(task.source_name)
+        if task.timeout_seconds is not None and task_start is not None:
+            task_elapsed = now - task_start
+            if task_elapsed >= task.timeout_seconds:
+                expired.append((future, task.timeout_seconds, task_elapsed))
+                continue
+        if overall_expired and timeout_seconds is not None:
+            elapsed = now - task_start if task_start is not None else overall_elapsed
+            expired.append((future, timeout_seconds, elapsed))
+    return expired
+
+
+def _cancel_search_tasks(tasks: list[SearchTask]) -> None:
+    for task in tasks:
+        if task.cancel_event is not None:
+            task.cancel_event.set()
+
+
 def _run_search_parallel(  # noqa: PLR0913 - compatibility with the existing search runner
     tasks: list[SearchTask],
     keyword: str,
@@ -227,33 +357,100 @@ def _run_search_parallel(  # noqa: PLR0913 - compatibility with the existing sea
     driver_lock: threading.Lock | None,
     max_workers: int | None = None,
     on_complete: Callable[[SearchOutcome], None] | None = None,
+    *,
+    timeout_seconds: float | None = None,
+    on_tick: Callable[[list[str], int, int, float], None] | None = None,
+    poll_interval: float = SEARCH_POLL_INTERVAL_SECONDS,
 ) -> list[SearchOutcome]:
     if not tasks:
         return []
     if max_workers is None:
         max_workers = min(8, len(tasks))
-    if max_workers <= 1:
+    has_timeout = timeout_seconds is not None or any(
+        task.timeout_seconds is not None for task in tasks
+    )
+    if max_workers <= 1 and not has_timeout and on_tick is None:
         return _run_search_serial(tasks, keyword, per_source_limit, driver_lock, on_complete)
 
     # 并行执行后按完成顺序收集，再在外层按源顺序合并
-    outcomes = []
+    outcomes: list[SearchOutcome] = []
+    started_at: dict[str, float] = {}
+    started_lock = threading.Lock()
+    batch_start = time.perf_counter()
+    timed_out = False
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
     try:
-        futures = [
-            executor.submit(_execute_search_task, task, keyword, per_source_limit, driver_lock)
+        future_to_task = {
+            executor.submit(
+                _execute_search_task,
+                task,
+                keyword,
+                per_source_limit,
+                driver_lock,
+                started_at=started_at,
+                started_lock=started_lock,
+            ): task
             for task in tasks
-        ]
-        for future in concurrent.futures.as_completed(futures):
-            outcome = future.result()
-            outcomes.append(outcome)
-            if on_complete is not None:
-                on_complete(outcome)
-        executor.shutdown(wait=True)
+        }
+        pending = set(future_to_task)
+        total = len(tasks)
+        poll = max(0.01, poll_interval)
+        while pending:
+            wait_timeout = _next_search_wait_timeout(
+                pending,
+                future_to_task,
+                started_at,
+                started_lock,
+                batch_start,
+                timeout_seconds,
+                poll,
+                has_tick=on_tick is not None,
+            )
+            done, pending = concurrent.futures.wait(
+                pending,
+                timeout=wait_timeout,
+                return_when=concurrent.futures.FIRST_COMPLETED,
+            )
+            for future in done:
+                outcome = future.result()
+                outcomes.append(outcome)
+                if on_complete is not None:
+                    on_complete(outcome)
+
+            now = time.perf_counter()
+            for future, limit, elapsed in _collect_expired_search_futures(
+                pending,
+                future_to_task,
+                started_at,
+                started_lock,
+                batch_start,
+                timeout_seconds,
+                now,
+            ):
+                pending.discard(future)
+                timed_out = True
+                task = future_to_task[future]
+                if task.cancel_event is not None:
+                    task.cancel_event.set()
+                future.cancel()
+                outcome = _search_timeout_outcome(task, limit, elapsed)
+                outcomes.append(outcome)
+                if on_complete is not None:
+                    on_complete(outcome)
+
+            if pending and on_tick is not None:
+                pending_names = {future_to_task[future].source_name for future in pending}
+                waiting = [task.display_name for task in tasks if task.source_name in pending_names]
+                on_tick(waiting, len(outcomes), total, now - batch_start)
+
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
     except (KeyboardInterrupt, SystemExit):
+        _cancel_search_tasks(tasks)
         executor.shutdown(wait=False, cancel_futures=True)
         raise
     except Exception:
-        executor.shutdown(wait=True)
+        _cancel_search_tasks(tasks)
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
         raise
     return outcomes
 
@@ -1096,20 +1293,96 @@ class Shell(cmd.Cmd):
         self.prompt = self.presenter.prompt(display_name)
         self.presenter.source_selected(display_name, source_name)
 
-    def _build_search_func(
-        self, binding: SourceBinding, uses_driver: bool, *, page_url: str | None = None
+    def _search_timeout_for_source(self, source_name: str, uses_driver: bool) -> float:
+        if self.runtime_config is not None:
+            cli_configured = (
+                self.runtime_config.cli_search.driver_timeout_seconds
+                if uses_driver
+                else self.runtime_config.cli_search.timeout_seconds
+            )
+            if cli_configured is not None:
+                return cli_configured
+            per_source = self.runtime_config.search_timeout_override(source_name)
+            if per_source is not None:
+                return per_source
+            configured = (
+                self.runtime_config.search.driver_timeout_seconds
+                if uses_driver
+                else self.runtime_config.search.timeout_seconds
+            )
+            if configured is not None:
+                return configured
+        return (
+            SEARCH_DRIVER_SOURCE_TIMEOUT_SECONDS if uses_driver else SEARCH_SOURCE_TIMEOUT_SECONDS
+        )
+
+    def _search_http_timeout(self, source_timeout: float) -> float:
+        configured = (
+            self.runtime_config.search.http_timeout_seconds
+            if self.runtime_config is not None
+            else None
+        )
+        base = SEARCH_HTTP_TIMEOUT_SECONDS if configured is None else configured
+        return min(base, source_timeout)
+
+    def _search_browser_wait_seconds(self, source_timeout: float) -> float:
+        configured = (
+            self.runtime_config.search.browser_wait_seconds
+            if self.runtime_config is not None
+            else None
+        )
+        base = SEARCH_BROWSER_WAIT_SECONDS if configured is None else configured
+        return min(base, source_timeout)
+
+    def _build_search_func(  # noqa: PLR0913 - optional pagination and timeout overrides
+        self,
+        binding: SourceBinding,
+        uses_driver: bool,
+        *,
+        page_url: str | None = None,
+        cancel_event: threading.Event | None = None,
+        http_timeout: float | None = None,
+        browser_wait_seconds: float | None = None,
     ) -> Callable[[str], SourceSearchResult]:
+        source_timeout = self._search_timeout_for_source(binding.source_name, uses_driver)
+        effective_http_timeout = (
+            self._search_http_timeout(source_timeout) if http_timeout is None else http_timeout
+        )
+        effective_browser_wait = (
+            self._search_browser_wait_seconds(source_timeout)
+            if browser_wait_seconds is None
+            else browser_wait_seconds
+        )
+
+        def _is_cancelled() -> bool:
+            return self.context._closed.is_set() or (
+                cancel_event is not None and cancel_event.is_set()
+            )
+
         def _search(keyword: str) -> SourceSearchResult:
             # Browser APIs may require creation, use and cleanup on the same thread.
-            manager = DriverManager(self.presenter) if uses_driver else None
+            manager = DriverManager(_SearchDriverPresenter()) if uses_driver else None
             try:
-                if self.context._closed.is_set():
+                if _is_cancelled():
                     raise SearchUnavailableError('搜索已取消')
                 if manager is not None and not manager.ensure_driver(binding.profile):
                     raise SearchUnavailableError('浏览器驱动未就绪，请检查安装或源配置。')
-                if self.context._closed.is_set():
+                if _is_cancelled():
                     raise SearchUnavailableError('搜索已取消')
-                with self.context.create_http_session() as http:
+                with self.context.create_http_session(retry_total=0) as http:
+                    original_request = http.request
+
+                    def _search_request(*args, **kwargs):
+                        if _is_cancelled():
+                            raise SearchUnavailableError('搜索已取消')
+                        timeout = kwargs.get('timeout')
+                        if timeout is None or (
+                            isinstance(timeout, (int, float)) and timeout > effective_http_timeout
+                        ):
+                            kwargs['timeout'] = effective_http_timeout
+                        return original_request(*args, **kwargs)
+
+                    http.request = _search_request
                     source = binding.source_class(
                         self.context.output_path,
                         http,
@@ -1117,6 +1390,10 @@ class Shell(cmd.Cmd):
                         overwrite=self.overwrite,
                         profile=binding.profile,
                     )
+                    source.http_timeout_seconds = effective_http_timeout
+                    source.allow_browser_fallback = False
+                    source.max_browser_wait_seconds = effective_browser_wait
+                    source.page_load_cancel_event = cancel_event
                     if page_url is not None:
                         return source.search_with_diagnostics(keyword, page_url=page_url)
                     return source.search_with_diagnostics(keyword)
@@ -1132,15 +1409,25 @@ class Shell(cmd.Cmd):
             binding = self.source_bindings[source_name]
             source_class = binding.source_class
             uses_driver = binding.profile.uses_driver_for_search()
+            cancel_event = threading.Event()
+            timeout_seconds = self._search_timeout_for_source(source_name, uses_driver)
             tasks.append(
                 SearchTask(
                     source_name=source_name,
                     source_class=source_class,
                     profile=binding.profile,
-                    search_func=self._build_search_func(binding, uses_driver),
+                    search_func=self._build_search_func(
+                        binding,
+                        uses_driver,
+                        cancel_event=cancel_event,
+                        http_timeout=self._search_http_timeout(timeout_seconds),
+                        browser_wait_seconds=self._search_browser_wait_seconds(timeout_seconds),
+                    ),
                     uses_driver=uses_driver,
                     display_name=getattr(source_class, 'name', source_name),
                     unavailable_reason=getattr(source_class, 'search_unavailable_reason', None),
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=cancel_event,
                 )
             )
 
@@ -1200,6 +1487,32 @@ class Shell(cmd.Cmd):
             )
         return stats
 
+    def _overall_search_timeout(self, tasks: list[SearchTask]) -> float:
+        active = [task for task in tasks if not task.unavailable_reason]
+        driver_total = sum(
+            (
+                task.timeout_seconds
+                if task.timeout_seconds is not None
+                else SEARCH_DRIVER_SOURCE_TIMEOUT_SECONDS
+            )
+            for task in active
+            if task.uses_driver
+        )
+        http_max = max(
+            (
+                (
+                    task.timeout_seconds
+                    if task.timeout_seconds is not None
+                    else SEARCH_SOURCE_TIMEOUT_SECONDS
+                )
+                for task in active
+                if not task.uses_driver
+            ),
+            default=0.0,
+        )
+        overall = max(driver_total, http_max)
+        return overall if overall > 0 else SEARCH_SOURCE_TIMEOUT_SECONDS
+
     def do_s(self, arg, *, show_results=True):
         """搜索动漫，输入s <搜索关键字>，例如：s 猎人"""
         self.last_command_ok = False
@@ -1233,6 +1546,15 @@ class Shell(cmd.Cmd):
                 self.presenter.search_progress(outcome, len(self.search_outcomes), len(tasks))
             )
 
+        def waiting_tick(
+            pending_sources: list[str], completed_count: int, total_count: int, elapsed: float
+        ) -> None:
+            console_status.update(
+                self.presenter.search_waiting(
+                    completed_count, total_count, elapsed, pending_sources
+                )
+            )
+
         with console_status:
             outcomes = _run_search_parallel(
                 tasks,
@@ -1241,6 +1563,8 @@ class Shell(cmd.Cmd):
                 self.search_driver_lock,
                 max_workers=min(8, len(tasks)),
                 on_complete=completed,
+                timeout_seconds=self._overall_search_timeout(tasks),
+                on_tick=waiting_tick,
             )
 
         search_duration = time.perf_counter() - search_start

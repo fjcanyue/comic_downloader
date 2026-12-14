@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import timedelta, timezone
 from io import StringIO
 
 import pytest
 from rich.cells import cell_len
 from rich.console import Console
 
+import downloader.tui as tui_module
 from downloader.download.archive_batch import ArchiveBatch, ArchiveEntry
 from downloader.download.job_archive import ArchiveQuery
 from downloader.download.job_browser import JobSummary, TaskQuery
@@ -19,7 +21,13 @@ from downloader.models import (
     SearchOutcome,
     VolumeDownloadResult,
 )
-from downloader.tui import RetryTaskView, SourceStat, SourceView, TerminalPresenter
+from downloader.tui import (
+    RetryTaskView,
+    SourceStat,
+    SourceView,
+    TerminalPresenter,
+    format_local_timestamp,
+)
 
 
 @pytest.mark.parametrize('width', [48, 80, 120])
@@ -249,8 +257,87 @@ def test_task_overview_and_find_render_literal_text_and_source(width):
     assert 'fixture' in rendered
     assert '2/5' in rendered
     if width >= 100:
-        assert '2026-10-26 12:34' in rendered
+        assert format_local_timestamp(job.updated_at, '%Y-%m-%d %H:%M') in rendered
+        assert '（UTC）' not in rendered
     assert all(cell_len(line) <= width for line in rendered.splitlines())
+
+
+def test_format_local_timestamp_converts_utc_and_handles_edge_cases():
+    plus8 = timezone(timedelta(hours=8))
+    minus5 = timezone(timedelta(hours=-5))
+
+    assert format_local_timestamp('2026-10-26T22:34:56+00:00', tz=plus8) == '2026-10-27 06:34:56'
+    assert (
+        format_local_timestamp('2026-10-26T22:34:56+00:00', '%Y-%m-%d %H:%M', tz=plus8)
+        == '2026-10-27 06:34'
+    )
+    assert format_local_timestamp('2026-10-26T02:15:00Z', tz=minus5) == '2026-10-25 21:15:00'
+    assert format_local_timestamp('2026-10-26T12:00:00+02:00', tz=plus8) == '2026-10-26 18:00:00'
+    assert format_local_timestamp('2026-10-26T12:34:56', tz=plus8) == '2026-10-26 12:34:56'
+    assert format_local_timestamp('') == ''
+    assert format_local_timestamp('   ') == ''
+    assert format_local_timestamp('invalid-time', tz=plus8) == 'invalid-time'
+
+
+@pytest.mark.parametrize('width', [40, 80, 120])
+def test_task_and_archive_views_display_created_and_updated_in_local_timezone(monkeypatch, width):
+    plus8 = timezone(timedelta(hours=8))
+    monkeypatch.setattr(
+        tui_module,
+        '_to_local_datetime',
+        lambda value, tz=None: value.astimezone(plus8 if tz is None else tz),
+    )
+
+    volume = JobVolume('正篇', '第一话', 'https://example.test/1')
+    volume.result = VolumeDownloadResult(volume.name, volume.url, 'downloaded')
+    job = DownloadJob(
+        'fixture',
+        '时区测试漫画',
+        'https://example.test/comic',
+        [volume],
+        id='a' * 32,
+        state='completed',
+        created_at='2026-10-26T17:05:09+00:00',
+        updated_at='2026-10-26T22:34:56+00:00',
+    )
+    entry = ArchiveEntry(JobSummary.from_job(job), 'b' * 64)
+    batch = ArchiveBatch(
+        'c' * 32,
+        'D:/Comics',
+        '',
+        '2026-10-26T23:10:15+00:00',
+        [entry],
+        state='ready',
+    )
+
+    def render(action) -> str:
+        buf = StringIO()
+        presenter = TerminalPresenter(Console(file=buf, width=width, color_system=None))
+        action(presenter)
+        rendered = buf.getvalue()
+        assert '（UTC）' not in rendered
+        assert '+00:00' not in rendered
+        assert all(cell_len(line) <= width for line in rendered.splitlines())
+        return rendered
+
+    jobs_text = render(lambda p: p.download_jobs([job]))
+    if width >= 100:
+        assert '更新时间' in jobs_text
+        assert '2026-10-27 06:34' in jobs_text
+        assert '2026-10-26 22:34' not in jobs_text
+
+    detail_text = render(lambda p: p.download_job(job))
+    assert '创建时间：2026-10-27 01:05:09' in detail_text
+    assert '更新时间：2026-10-27 06:34:56' in detail_text
+
+    batch_text = render(lambda p: p.archive_batch(batch))
+    assert '2026-10-2707:10:15' in ''.join(batch_text.replace('│', '').split())
+
+    batches_text = render(lambda p: p.archive_batches([batch]))
+    assert '2026-10-27' in batches_text and '07:10:15' in batches_text
+    assert '23:10:15' not in batches_text
+    if width >= 80:
+        assert '2026-10-27 07:10:15' in batches_text
 
 
 def test_external_text_is_rendered_literally():
@@ -743,11 +830,12 @@ def test_search_results_renders_source_stats_when_provided():
     )
 
     rendered = output.getvalue()
-    assert '源状态' in rendered
-    assert '摩锐漫画' in rendered
-    assert '1.2s' in rendered
-    assert '读漫屋' in rendered
-    assert 'timeout' in rendered
+    assert '源状态:' in rendered
+    stats_section = rendered.split('源状态:', 1)[1].splitlines()
+    stats_lines = [line for line in stats_section if line.strip()]
+    assert len(stats_lines) == 2
+    assert '成功 摩锐漫画 (1.2s)' in stats_lines[0]
+    assert '失败 读漫屋 (timeout)' in stats_lines[1]
 
 
 def test_search_results_omits_source_stats_line_when_not_provided():
@@ -774,6 +862,16 @@ def test_search_results_renders_source_stats_for_empty_results():
     assert '未找到' in rendered
     assert '源状态' in rendered
     assert '摩锐漫画' in rendered
+
+
+def test_search_waiting_lists_pending_sources_and_folds_long_lists():
+    short = TerminalPresenter.search_waiting(5, 7, 6.4, ['摩锐漫画', '图库漫画'])
+    assert short.plain == '搜索 5/7 · 已用 6.4s · 等待: 摩锐漫画, 图库漫画'
+
+    folded = TerminalPresenter.search_waiting(
+        1, 6, 1.2, ['读漫屋', '看漫画', '摩锐漫画', '图库漫画', '31漫画']
+    )
+    assert folded.plain == '搜索 1/6 · 已用 1.2s · 等待: 读漫屋, 看漫画, 摩锐漫画 等 5 个源'
 
 
 # ---------------------------------------------------------------------------

@@ -9,14 +9,14 @@ urls = { repository = "https://github.com/fjcanyue/comic_downloader" }
 keywords = ["comics downloader", "python"]
 requires-python = ">=3.10.0"
 dependencies = [
-  "lxml>=6.1.1",
-  "requests>=2.32.4",
-  "selenium>=4.44.0",
-  "seleniumbase>=4.49.2",
-  "cloakbrowser[geoip]>=0.3.31",
-  "prompt-toolkit>=3.0.52",
-  "loguru>=0.7.3",
-  "rich>=15.0.0",
+  "lxml>=6.2.1,<7",
+  "requests>=2.34.2,<3",
+  "selenium>=4.55.0,<5",
+  "seleniumbase>=4.60.2,<5",
+  "cloakbrowser[geoip]>=0.6.5,<0.7",
+  "prompt-toolkit>=3.0.53,<4",
+  "loguru>=0.8.0,<1",
+  "rich>=15.0.0,<16",
 ]
 
 [project.scripts]

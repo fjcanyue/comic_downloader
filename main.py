@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -47,6 +48,8 @@ comic_downloader [下载路径] archive show <任务ID> [页码] [find <关键�
 选项:
   -d, --debug     输出调试日志到终端
   -c, --config <文件>  指定运行配置文件
+  --search-timeout <秒>  HTTP 源单源搜索超时（默认 15s）
+  --search-driver-timeout <秒>  浏览器源单源搜索超时（默认 35s）
   --overwrite     覆盖已存在的下载文件
   --plain         使用文本交互，不自动进入键盘分栏浏览
   -h, --help      显示帮助
@@ -149,10 +152,51 @@ def _configure_runtime(args: list[str]) -> RuntimeOptions:
     config_path = _pop_config_path(args)
     if any(arg in {'-c', '--config'} or arg.startswith('--config=') for arg in args):
         raise CommandUsageError('--config 只能指定一次。')
+    search_timeout = _pop_positive_float_option(args, '--search-timeout')
+    search_driver_timeout = _pop_positive_float_option(args, '--search-driver-timeout')
     runtime_config = _load_runtime_config(config_path) if config_path else None
+    if search_timeout is not None or search_driver_timeout is not None:
+        base_config = runtime_config or RuntimeConfig()
+        runtime_config = base_config.with_search_overrides(
+            timeout_seconds=search_timeout,
+            driver_timeout_seconds=search_driver_timeout,
+        )
 
     logger.add('comic_downloader.log', rotation='500 MB', level='INFO')
     return RuntimeOptions(overwrite=overwrite, runtime_config=runtime_config, plain=plain)
+
+
+def _pop_positive_float_option(args: list[str], option_name: str) -> float | None:
+    prefix = f'{option_name}='
+    raw_value: str | None = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == option_name:
+            if raw_value is not None:
+                raise CommandUsageError(f'{option_name} 只能指定一次。')
+            if index + 1 >= len(args):
+                raise CommandUsageError(f'{option_name} 需要指定大于 0 的秒数。')
+            raw_value = args[index + 1]
+            del args[index : index + 2]
+            continue
+        if arg.startswith(prefix):
+            if raw_value is not None:
+                raise CommandUsageError(f'{option_name} 只能指定一次。')
+            raw_value = arg[len(prefix) :]
+            del args[index]
+            continue
+        index += 1
+
+    if raw_value is None:
+        return None
+    try:
+        value = float(raw_value)
+    except ValueError:
+        raise CommandUsageError(f'{option_name} 必须是大于 0 的数字。') from None
+    if not math.isfinite(value) or value <= 0:
+        raise CommandUsageError(f'{option_name} 必须是大于 0 的数字。')
+    return value
 
 
 def _load_runtime_config(config_path: str) -> RuntimeConfig:

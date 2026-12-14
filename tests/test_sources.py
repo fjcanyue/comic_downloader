@@ -36,9 +36,7 @@ def test_runtime_config_overrides_enabled_sources():
 
 
 def test_runtime_config_browser_mode_overrides_profile_without_mutating_class(tmp_path):
-    runtime_config = RuntimeConfig(
-        sources={'morui': SourceRuntimeConfig(browser_mode='requests')}
-    )
+    runtime_config = RuntimeConfig(sources={'morui': SourceRuntimeConfig(browser_mode='requests')})
 
     bindings = load_source_bindings(runtime_config=runtime_config)
     binding = bindings['morui']
@@ -56,9 +54,7 @@ def test_runtime_config_browser_mode_overrides_profile_without_mutating_class(tm
 
 
 def test_load_source_classes_does_not_leak_runtime_browser_mode():
-    runtime_config = RuntimeConfig(
-        sources={'morui': SourceRuntimeConfig(browser_mode='requests')}
-    )
+    runtime_config = RuntimeConfig(sources={'morui': SourceRuntimeConfig(browser_mode='requests')})
 
     load_source_classes(runtime_config=runtime_config)
     default_sources = load_source_classes()
@@ -111,3 +107,52 @@ def test_runtime_sample_matches_known_sources():
         for source_name, source_config in runtime_config.sources.items()
         if source_config.enabled
     }
+    assert runtime_config.search.timeout_seconds == 15.0
+    assert runtime_config.search.driver_timeout_seconds == 35.0
+
+
+def test_runtime_config_parses_search_and_per_source_timeouts():
+    config = RuntimeConfig.from_mapping(
+        {
+            'search': {
+                'timeout_seconds': 8,
+                'driver_timeout_seconds': 24.5,
+                'http_timeout_seconds': 6,
+                'browser_wait_seconds': 10,
+            },
+            'sources': {
+                'morui': {'enabled': True, 'search_timeout_seconds': 45},
+            },
+        }
+    )
+
+    assert config.search.timeout_seconds == 8.0
+    assert config.search.driver_timeout_seconds == 24.5
+    assert config.search.http_timeout_seconds == 6.0
+    assert config.search.browser_wait_seconds == 10.0
+    assert config.search_timeout_override('morui') == 45.0
+
+    overridden = config.with_search_overrides(timeout_seconds=5.0)
+    assert overridden.search.timeout_seconds == 5.0
+    assert overridden.search.driver_timeout_seconds == 24.5
+    assert overridden.cli_search.timeout_seconds == 5.0
+    assert overridden.cli_search.driver_timeout_seconds is None
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'unknown': {}},
+        {'search': 'fast'},
+        {'search': {'bad_key': 10}},
+        {'search': {'timeout_seconds': 0}},
+        {'search': {'timeout_seconds': -3}},
+        {'search': {'timeout_seconds': True}},
+        {'search': {'driver_timeout_seconds': float('inf')}},
+        {'sources': {'morui': {'search_timeout_seconds': '10'}}},
+        {'sources': {'morui': {'search_timeout_seconds': 0}}},
+    ],
+)
+def test_runtime_config_rejects_invalid_search_timeout_values(payload):
+    with pytest.raises(ValueError):
+        RuntimeConfig.from_mapping(payload)

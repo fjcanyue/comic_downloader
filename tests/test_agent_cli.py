@@ -162,3 +162,24 @@ def test_unavailable_source_and_partial_download_return_failure(invoke, monkeypa
     )
     assert [r['status'] for r in partial['results']] == ['downloaded', 'failed']
     assert [v.name for v in JobStore(str(tmp_path)).load(partial['job_id']).remaining] == ['第6卷']
+
+
+def test_agent_search_accepts_timeout_options(invoke, monkeypatch):
+    observed_configs = []
+    original_init = Shell.__init__
+
+    def spy_init(self, *args, **kwargs):
+        observed_configs.append(kwargs.get('runtime_config'))
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(Shell, '__init__', spy_init)
+
+    first = invoke('search', '蝙蝠侠', '--search-timeout', '8', '--search-driver-timeout', '20')
+    second = invoke('--search-timeout', '6.5', 'search', '蝙蝠侠')
+
+    assert first['ok'] is True
+    assert second['ok'] is True
+    assert observed_configs[0].search.timeout_seconds == 8.0
+    assert observed_configs[0].search.driver_timeout_seconds == 20.0
+    assert observed_configs[1].search.timeout_seconds == 6.5
+    assert observed_configs[1].search.driver_timeout_seconds is None
