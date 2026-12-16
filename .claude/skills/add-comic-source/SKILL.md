@@ -52,8 +52,8 @@ Read existing adapters first, especially `tuku.py`, `morui.py`, `thmh.py`, and `
 Use these mixins when they fit:
 
 - `ConfigurableSearchMixin`: config-driven search results. Set `search_url_template`, or override `_build_search_url()` when the keyword needs quoting or the URL is unusual. Optional class attrs: `search_root_xpath`, `search_count_xpath`, `search_encoding`. Automatically populates `self.search_error` on fetch/structure failures.
-- `GroupedChapterInfoMixin`: detail pages with multiple chapter groups. Requires `info_books_xpath`, `info_book_name_xpath`, `info_vols_xpath`, and `info_vol_extract`. Optional class attrs: `reverse_volumes` (default `True`), `info_encoding`. Automatically normalizes/deduplicates chapters via `finalize_comic_info()`.
-- `SingleBookChapterInfoMixin`: detail pages with one flat chapter list (inherits `GroupedChapterInfoMixin`). Requires `info_chapters_xpath` and `info_chapter_extract`. Optional class attrs: `single_book_name`, `reverse_volumes`, `info_encoding`.
+- `GroupedChapterInfoMixin`: detail pages with multiple chapter groups. Requires `info_name_xpath` for the comic title plus `info_books_xpath`, `info_book_name_xpath`, `info_vols_xpath`, and `info_vol_extract`. Optional class attrs: `reverse_volumes` (default `True`), `info_encoding`. Automatically normalizes/deduplicates chapters via `finalize_comic_info()`.
+- `SingleBookChapterInfoMixin`: detail pages with one flat chapter list (inherits `GroupedChapterInfoMixin`). Requires `info_name_xpath`, `info_chapters_xpath`, and `info_chapter_extract`. Optional class attrs: `single_book_name`, `reverse_volumes`, `info_encoding`.
 - `XPathImageSourceMixin`: images can be parsed from HTML with `imgs_xpath`. Optional config/class attrs: `imgs_attr`, `require_absolute_image_url`, `image_encoding`.
 - `JsImageSourceMixin`: image URLs come from a JS array returned by `imgs_js`.
 - `JsDictImageSourceMixin`: image URLs come from a JS array of dictionaries. Optional class attr: `image_dict_url_key`.
@@ -68,7 +68,7 @@ Browser modes are defined in `downloader/browser/modes.py`:
 - `SELENIUMBASE_MODE`: use when requests hit 403/429, content requires JS, or SeleniumBase CDP/captcha handling is needed.
 - `CLOAKBROWSER_MODE`: use for heavier anti-bot protection that requires a full browser fingerprint.
 
-`SourceProfile` merges values in this order: adapter class defaults, generic keys from `configs/{module_name}.json`, runtime config overrides, and session overrides. Because the JSON config can override generic class attrs, keep parser-specific XPath/JS values in JSON and duplicate only stable defaults on the class.
+`SourceProfile` resolves values in this order: adapter class defaults, generic keys from `configs/{module_name}.json`, runtime config overrides for `browser_mode` (and `enabled` for whether the source is enabled), and session overrides. Runtime config does not override other profile fields or parser keys. Because the JSON config can override generic class attrs, keep parser-specific XPath/JS values in JSON and duplicate only stable defaults on the class.
 
 Generic config/profile keys are listed in `downloader/sources/config_keys.py`, including:
 
@@ -80,7 +80,9 @@ Generic config/profile keys are listed in `downloader/sources/config_keys.py`, i
 - `download_interval`, `image_request_interval`
 - `page_load_wait_seconds`, `scroll_wait_seconds`, `max_scroll_attempts`
 
-For JS-backed image parsing, set `download_requires_driver = True` on the class and include `imgs_js` in the JSON config. Additional class/profile defaults supported by `SourceProfile` include `search_requires_driver`, `image_retry_count`, and `max_download_workers`. Always set a valid `base_url` because `verify_source_connectivity()` uses it for lightweight health checks.
+Per-source runtime config (`configs/runtime.sample.json`) supports `enabled`, `browser_mode`, and `search_timeout_seconds`; only `enabled` and `browser_mode` affect `SourceProfile`, while `search_timeout_seconds` is consumed by search orchestration.
+
+For JS-backed image formatting, set `download_requires_driver = True` on the class and include `imgs_js` in the JSON config. Additional class/profile defaults supported by `SourceProfile` include `search_requires_driver`, `image_retry_count`, and `max_download_workers`. Always set a valid `base_url` because `verify_source_connectivity()` uses it for lightweight health checks.
 
 ## Step 4: Create Config and Adapter Module
 
@@ -120,9 +122,9 @@ Also update:
 
 1. `configs/runtime.sample.json`: add the new source entry in registry order.
 2. `tests/test_sources.py`: add `{module_name}` to the expected source set in `test_runtime_sample_matches_known_sources()`.
-3. For every **default-enabled** source, add a synthetic detail-page contract fixture `tests/fixtures/sources/{module_name}-info.html` and add `{module_name}` to `SOURCE_NAMES` in `tests/test_source_catalog_fixtures.py` (see `tests/fixtures/sources/README.md` and [references/code-patterns.md](references/code-patterns.md)).
-
-Do not update `downloader.spec` for a normal new adapter. It already collects `downloader.sources.adapters` with `collect_submodules()`.
+3. `downloader.spec`: add `'downloader.sources.adapters.{module_name}'` to the explicit `source_adapter_hiddenimports` tuple. `tests/test_downloader_spec.py` asserts every adapter in `SOURCE_DEFINITIONS` is present in `hiddenimports`.
+4. `tests/test_package_structure.py`: add `{module_name}` to the hardcoded `SOURCE_ADAPTER_MODULES` tuple.
+5. For every **default-enabled** source, add a synthetic detail-page contract fixture `tests/fixtures/sources/{module_name}-info.html` and add `{module_name}` to `SOURCE_NAMES` in `tests/test_source_catalog_fixtures.py` (see `tests/fixtures/sources/README.md` and [references/code-patterns.md](references/code-patterns.md)). `HTML_SOURCES` is `SOURCE_NAMES[:-1]`, so keep the API-backed `manhuafree` last and insert new HTML sources before it. The fixture must parse with `comic.parse_warnings == []`; API-backed sources such as `manhuafree` need their own fixture and contract handling.
 
 ## Step 6: Validate
 

@@ -177,9 +177,11 @@ class ExampleComic(
     def _append_metadata_item(self, comic, meta):
         try:
             key_node = meta.find('span')
-            value_node = meta.find('a') or meta.find('em')
-            key = key_node.text.strip().rstrip(':') if key_node is not None and key_node.text else ''
-            value = value_node.text.strip() if value_node is not None and value_node.text else ''
+            value_node = meta.find('a')
+            if value_node is None:
+                value_node = meta.find('em')
+            key = ''.join(key_node.itertext()).strip().rstrip(':') if key_node is not None else ''
+            value = ''.join(value_node.itertext()).strip() if value_node is not None else ''
             if key and value:
                 comic.metadata.append({'k': key, 'v': value})
         except Exception as error:
@@ -192,6 +194,8 @@ class ExampleComic(
 ```
 
 If the JS image data is a list of dictionaries, use `JsDictImageSourceMixin` instead of `JsImageSourceMixin` and set `image_dict_url_key` when the URL key is not `url`.
+
+When working with lxml elements, check `is None` explicitly instead of using `or`: an element without child elements is falsy even when it contains text.
 
 ## Custom Method Guidelines
 
@@ -253,12 +257,13 @@ The sample file contains all source names. Keep its existing entries and add the
 
 ### Detail Contract Fixture (Default-Enabled Sources)
 
-`tests/test_source_catalog_fixtures.py` asserts that every default-enabled source has a synthetic detail-page fixture at `tests/fixtures/sources/{module_name}-info.html` and is listed in `SOURCE_NAMES`.
+`tests/test_source_catalog_fixtures.py` asserts that every default-enabled source has a synthetic detail-page fixture at `tests/fixtures/sources/{module_name}-info.html` and is listed in `SOURCE_NAMES`. `HTML_SOURCES = SOURCE_NAMES[:-1]` excludes only the API-backed `manhuafree` source, so insert a new HTML source before `manhuafree` rather than appending it to the end. API-backed sources need their own fixture and test branch.
 
 The fixture must satisfy these contract expectations (using the adapter's XPaths):
 
 - Comic title parses as `星海纪行` (nested elements inside the title node are encouraged to verify `node_text()`).
 - Exactly 1 chapter group with 2 chapters in reading order: `第一话` (`/chapter/1`) and `第二话` (`/chapter/2`).
+- Normal parsing produces no parse warnings (`comic.parse_warnings == []`).
 - Chapter `<a>` tags carry `data-chapter="1"` and `data-chapter="2"` so the shared parametrized tests can mutate links (e.g., bad `javascript:` href, protocol-relative href, duplicate href).
 - Note: if the adapter sets `reverse_volumes = True`, list `第二话` before `第一话` in the fixture HTML so reversed output is `['第一话', '第二话']`.
 
@@ -277,13 +282,17 @@ The fixture must satisfy these contract expectations (using the adapter's XPaths
 
 ## Packaging
 
-Do not add legacy top-level hidden imports. `downloader.spec` already collects the nested adapter package:
+`downloader.spec` lists every adapter module explicitly in the `source_adapter_hiddenimports` tuple; it does not use `collect_submodules()` for adapters. Add the new module there:
 
 ```python
-source_adapter_hiddenimports = collect_submodules('downloader.sources.adapters')
+source_adapter_hiddenimports = (
+    'downloader.sources.adapters',
+    # ...
+    'downloader.sources.adapters.example',
+)
 ```
 
-After adding the adapter, run the PyInstaller spec test.
+`tests/test_downloader_spec.py` asserts every adapter registered in `SOURCE_DEFINITIONS` is present in `hiddenimports`, and `tests/test_package_structure.py` checks the hardcoded `SOURCE_ADAPTER_MODULES` list. Add `'example'` to `SOURCE_ADAPTER_MODULES` in `tests/test_package_structure.py` too. Do not add legacy top-level hidden imports.
 
 ## Validation Commands
 
